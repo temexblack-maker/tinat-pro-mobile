@@ -1,0 +1,158 @@
+export type UserRole = 'student' | 'admin';
+export type SubscriptionTier = 'free' | 'pro' | 'vip';
+export type GradeLevel = '9' | '10' | '11' | '12' | 'exam_prep';
+export type StudyStream = 'natural' | 'social' | 'general';
+export type AppLanguage = 'en' | 'am';
+
+export interface Profile {
+  id: string;
+  email: string;
+  nickname: string;
+  role: UserRole;
+  tier: SubscriptionTier;
+  tier_expires_at: string | null;
+  grade: GradeLevel | null;
+  stream: StudyStream | null;
+  study_track: string | null;
+  selected_subjects: string[];
+  language: AppLanguage;
+  daily_goal_minutes: number;
+  championship_opt_in: boolean;
+  points: number;
+  deletion_requested_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlanConfig {
+  tier: SubscriptionTier;
+  price: number;
+  period: string;
+  ai: number;
+  live: number;
+}
+
+export interface AppSettings {
+  id: string;
+  daily_ai_budget: number;
+  max_pdf_pages: number;
+  plans: PlanConfig[];
+  payment_instructions: Record<string, { label: string; account: string }>;
+  updated_at: string;
+}
+
+export interface LearningContent {
+  id: string;
+  subject: string;
+  grade: GradeLevel;
+  topic: string;
+  kind: 'material' | 'video';
+  title: string;
+  body: string;
+  source: string | null;
+  storage_path: string | null;
+  video_url: string | null;
+  review_status: 'draft' | 'reviewed' | 'archived';
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface PracticeQuestion {
+  id: string;
+  subject: string;
+  grade: GradeLevel;
+  topic: string;
+  question: string;
+  options: string[];
+  correct_index: number;
+  explanation: string;
+  is_exam_question: boolean;
+  review_status: 'draft' | 'reviewed' | 'archived';
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface StudyTask {
+  id: string;
+  user_id: string;
+  title: string;
+  subject: string | null;
+  scheduled_date: string; // YYYY-MM-DD
+  duration_minutes: number;
+  source: 'manual' | 'ai_suggested' | 'wrong_answer';
+  completed: boolean;
+  completed_at: string | null;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface StudyNote {
+  id: string;
+  user_id: string;
+  subject: string | null;
+  grade: string | null;
+  title: string;
+  content: string;
+  ai_job_id: string | null;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface Flashcard {
+  id: string;
+  user_id: string;
+  subject: string | null;
+  front: string;
+  back: string;
+  page_ref: number | null;
+  source_job_id: string | null;
+  due_at: string;
+  interval_days: number;
+  ease_factor: number;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface FocusSession {
+  id: string;
+  user_id: string;
+  mode: 'focus' | 'short_break' | 'long_break';
+  planned_seconds: number;
+  actual_seconds: number;
+  subject: string | null;
+  task_id: string | null;
+  ambient_sound: string;
+  started_at: string;
+  ended_at: string | null;
+  completed: boolean;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface PaymentRecord {
+  id: string;
+  user_id: string;
+  requested_tier: 'pro' | 'vip';
+  amount_etb: number;
+  payment_method: string;
+  transaction_ref: string;
+  payment_date: string;
+  receipt_path: string;
+  status: 'pending' | 'approved' | 'rejected';
+  admin_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export interface LiveKitJoinPayload {
+  token: string;
+  wsUrl: string;
+  roomCode: string;
+  title: string;
+  subject: string;
+  defaults: {
+    audioEnabled: boolean;
+    videoEnabled: boolean;
+  };
+}

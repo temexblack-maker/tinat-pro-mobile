@@ -1,0 +1,34 @@
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+
+export async function invokeEdgeFunction<TResponse>(
+  functionName: string,
+  body: Record<string, unknown>
+): Promise<TResponse> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Supabase environment variables are not configured.');
+  }
+
+  const { data, error } = await supabase.functions.invoke<TResponse & { error?: string }>(
+    functionName,
+    { body }
+  );
+
+  if (error) {
+    throw new Error(error.message || `Function ${functionName} failed.`);
+  }
+  if (data && typeof data === 'object' && 'error' in data && data.error) {
+    throw new Error(data.error);
+  }
+  if (!data) {
+    throw new Error(`Empty response from ${functionName}.`);
+  }
+  return data;
+}
+
+export async function uriToArrayBuffer(uri: string): Promise<ArrayBuffer> {
+  const response = await fetch(uri);
+  if (!response.ok) {
+    throw new Error('Unable to read selected file.');
+  }
+  return response.arrayBuffer();
+}
