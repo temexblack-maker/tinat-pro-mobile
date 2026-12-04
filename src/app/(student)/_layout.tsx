@@ -1,4 +1,4 @@
-import { Redirect, Tabs, useRouter } from 'expo-router';
+import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
 import { BookOpen, CalendarDays, LayoutDashboard, Sparkles, Timer } from 'lucide-react-native';
 import { Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -6,6 +6,7 @@ import { useApp } from '@/providers/AppProvider';
 
 export default function StudentLayout() {
   const router = useRouter();
+  const pathname = usePathname();
   const {
     session,
     profile,
@@ -22,6 +23,14 @@ export default function StudentLayout() {
 
   if (profile?.role === 'admin' && !previewAsStudent) {
     return <Redirect href="/(admin)/overview" />;
+  }
+
+  const needsOnboarding =
+    profile?.role === 'student' && (!profile.grade || !profile.stream);
+  const onOnboardingRoute = pathname.endsWith('/onboarding');
+
+  if (needsOnboarding && !onOnboardingRoute) {
+    return <Redirect href="/(student)/onboarding" />;
   }
 
   return (
@@ -45,7 +54,10 @@ export default function StudentLayout() {
       {!isOnline ? (
         <View className="bg-amber-100 px-4 py-1.5">
           <Text className="text-center text-xs font-medium text-amber-900">
-            Offline mode{pendingSyncCount > 0 ? ` · ${pendingSyncCount} queued for sync` : ' · Changes saved locally'}
+            Offline mode
+            {pendingSyncCount > 0
+              ? ` · ${pendingSyncCount} queued for sync`
+              : ' · Changes saved locally'}
           </Text>
         </View>
       ) : syncStatus === 'syncing' ? (
@@ -61,13 +73,15 @@ export default function StudentLayout() {
           headerShown: false,
           tabBarActiveTintColor: '#2563EB',
           tabBarInactiveTintColor: '#64748B',
-          tabBarStyle: {
-            height: 64,
-            paddingBottom: 8,
-            paddingTop: 6,
-            backgroundColor: '#FFFFFF',
-            borderTopColor: '#E2E8F0',
-          },
+          tabBarStyle: onOnboardingRoute
+            ? { display: 'none' }
+            : {
+                height: 64,
+                paddingBottom: 8,
+                paddingTop: 6,
+                backgroundColor: '#FFFFFF',
+                borderTopColor: '#E2E8F0',
+              },
           tabBarLabelStyle: {
             fontSize: 11,
             fontWeight: '600',
@@ -108,30 +122,11 @@ export default function StudentLayout() {
             tabBarIcon: ({ color, size }) => <Sparkles color={color} size={size} />,
           }}
         />
-        <Tabs.Screen
-          name="account"
-          options={{
-            href: null,
-          }}
-        />
-        <Tabs.Screen
-          name="billing"
-          options={{
-            href: null,
-          }}
-        />
-        <Tabs.Screen
-          name="notifications"
-          options={{
-            href: null,
-          }}
-        />
-        <Tabs.Screen
-          name="room"
-          options={{
-            href: null,
-          }}
-        />
+        <Tabs.Screen name="account" options={{ href: null }} />
+        <Tabs.Screen name="billing" options={{ href: null }} />
+        <Tabs.Screen name="notifications" options={{ href: null }} />
+        <Tabs.Screen name="room" options={{ href: null }} />
+        <Tabs.Screen name="onboarding" options={{ href: null }} />
       </Tabs>
     </SafeAreaView>
   );

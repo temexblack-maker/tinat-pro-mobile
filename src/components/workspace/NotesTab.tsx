@@ -1,8 +1,10 @@
 import * as DocumentPicker from 'expo-document-picker';
-import { FilePlus2, FileUp, Sparkles, Trash2 } from 'lucide-react-native';
+import { useRouter } from 'expo-router';
+import { Crown, FilePlus2, FileUp, Lock, Sparkles, Trash2 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SUBJECTS } from '@/constants/curriculum';
+import { isProTier } from '@/lib/app-settings';
 import { invokeEdgeFunction, uriToArrayBuffer } from '@/lib/edge-functions';
 import { generateUuid } from '@/lib/offline-db';
 import {
@@ -26,8 +28,10 @@ interface AiNotesJobResponse {
 }
 
 export function NotesTab() {
-  const { session, isOnline, dataVersion, notifyLocalChange } = useApp();
+  const router = useRouter();
+  const { session, profile, appSettings, isOnline, dataVersion, notifyLocalChange } = useApp();
   const userId = session?.user?.id;
+  const proActive = isProTier(profile?.tier);
 
   const [notes, setNotes] = useState<StudyNote[]>([]);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -80,6 +84,12 @@ export function NotesTab() {
 
   async function handleGenerateFromDocument() {
     if (!userId) return;
+    if (!proActive) {
+      setAiMessage(
+        `Upgrade to Pro for ${appSettings.proPriceEtb} ETB to unlock PDF-to-AI Notes & Flashcards.`
+      );
+      return;
+    }
     if (!isOnline) {
       setAiMessage('Connect to the internet to process PDF/TXT documents with Gemini AI.');
       return;
@@ -96,7 +106,8 @@ export function NotesTab() {
     setAiMessage('Uploading document and generating study notes...');
 
     try {
-      const mimeType = asset.mimeType ?? (asset.name.endsWith('.pdf') ? 'application/pdf' : 'text/plain');
+      const mimeType =
+        asset.mimeType ?? (asset.name.endsWith('.pdf') ? 'application/pdf' : 'text/plain');
       const safeName = asset.name.replace(/[^a-zA-Z0-9._-]/g, '_');
       const storagePath = `${userId}/${Date.now()}_${safeName}`;
       const buffer = await uriToArrayBuffer(asset.uri);
@@ -165,31 +176,55 @@ export function NotesTab() {
 
   return (
     <View className="gap-4">
-      <View className="rounded-2xl border border-blue-100 bg-blue-50 p-4">
-        <View className="flex-row items-center gap-2">
-          <Sparkles size={18} color="#2563EB" />
-          <Text className="text-sm font-bold text-[#0F1E36]">Turn notes & PDFs into understanding</Text>
+      {proActive ? (
+        <View className="rounded-2xl border border-blue-100 bg-blue-50 p-4">
+          <View className="flex-row items-center gap-2">
+            <Sparkles size={18} color="#2563EB" />
+            <Text className="text-sm font-bold text-[#0F1E36]">
+              Turn notes &amp; PDFs into understanding
+            </Text>
+          </View>
+          <Text className="mt-1 text-xs leading-4 text-slate-600">
+            Upload a private PDF or TXT file to extract summaries, formulas, and flashcards for offline review.
+          </Text>
+          <Pressable
+            onPress={() => void handleGenerateFromDocument()}
+            disabled={aiBusy}
+            className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#2563EB] disabled:opacity-60">
+            {aiBusy ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <>
+                <FileUp size={16} color="#FFFFFF" />
+                <Text className="text-xs font-bold text-white">
+                  Upload PDF / TXT → Generate Notes
+                </Text>
+              </>
+            )}
+          </Pressable>
+          {aiMessage ? (
+            <Text className="mt-2 text-xs font-medium text-[#0F1E36]">{aiMessage}</Text>
+          ) : null}
         </View>
-        <Text className="mt-1 text-xs leading-4 text-slate-600">
-          Upload a private PDF or TXT file to extract summaries, formulas, and flashcards for offline review.
-        </Text>
-        <Pressable
-          onPress={() => void handleGenerateFromDocument()}
-          disabled={aiBusy}
-          className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#2563EB] disabled:opacity-60">
-          {aiBusy ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <>
-              <FileUp size={16} color="#FFFFFF" />
-              <Text className="text-xs font-bold text-white">Upload PDF / TXT → Generate Notes</Text>
-            </>
-          )}
-        </Pressable>
-        {aiMessage ? (
-          <Text className="mt-2 text-xs font-medium text-[#0F1E36]">{aiMessage}</Text>
-        ) : null}
-      </View>
+      ) : (
+        <View className="rounded-2xl border border-amber-300 bg-[#0F1E36] p-4">
+          <View className="flex-row items-center gap-2">
+            <Lock size={16} color="#D9A441" />
+            <Text className="flex-1 text-sm font-bold text-[#D9A441]">
+              PDF to AI Notes &amp; Flashcards (Pro)
+            </Text>
+          </View>
+          <Text className="mt-1 text-xs leading-4 text-slate-200">
+            Upgrade to Pro for {appSettings.proPriceEtb} ETB to unlock this feature.
+          </Text>
+          <Pressable
+            onPress={() => router.push('/(student)/billing')}
+            className="mt-3 min-h-[42px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#D9A441]">
+            <Crown size={15} color="#0F1E36" />
+            <Text className="text-xs font-bold text-[#0F1E36]">Upgrade to Pro</Text>
+          </Pressable>
+        </View>
+      )}
 
       <View className="flex-row items-center justify-between">
         <Text className="text-base font-bold text-[#0F1E36]">Your notes ({notes.length})</Text>

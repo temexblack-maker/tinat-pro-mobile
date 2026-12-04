@@ -1,12 +1,13 @@
-import { Plus } from 'lucide-react-native';
+import { Plus, Trash2, Video } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { GRADES, SUBJECTS } from '@/constants/curriculum';
+import { extractYouTubeVideoId } from '@/lib/app-settings';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
-import type { GradeLevel, LearningContent, PracticeQuestion } from '@/types/database';
+import type { GradeLevel, LearningContent, PracticeQuestion, VideoTutorial } from '@/types/database';
 
-type ContentTab = 'lessons' | 'quizzes' | 'announcements';
+type ContentTab = 'lessons' | 'quizzes' | 'videos' | 'announcements';
 
 export default function AdminContentScreen() {
   const { session } = useApp();
@@ -34,6 +35,12 @@ export default function AdminContentScreen() {
   const [explanation, setExplanation] = useState('');
   const [isExam, setIsExam] = useState(false);
 
+  // Videos state
+  const [videos, setVideos] = useState<VideoTutorial[]>([]);
+  const [videoTitle, setVideoTitle] = useState('');
+  const [youtubeInput, setYoutubeInput] = useState('');
+  const [videoIsPro, setVideoIsPro] = useState(true);
+
   // Announcements state
   const [announcements, setAnnouncements] = useState<
     { id: string; title: string; body: string; created_at: string }[]
@@ -42,7 +49,7 @@ export default function AdminContentScreen() {
   const [annBody, setAnnBody] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [lRes, qRes, aRes] = await Promise.all([
+    const [lRes, qRes, vRes, aRes] = await Promise.all([
       supabase
         .from('learning_content')
         .select('*')
@@ -56,6 +63,12 @@ export default function AdminContentScreen() {
         .order('updated_at', { ascending: false })
         .limit(30),
       supabase
+        .from('video_tutorials')
+        .select('*')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false })
+        .limit(40),
+      supabase
         .from('announcements')
         .select('id, title, body, created_at')
         .order('created_at', { ascending: false })
@@ -64,6 +77,7 @@ export default function AdminContentScreen() {
 
     if (lRes.data) setLessons(lRes.data as LearningContent[]);
     if (qRes.data) setQuestions(qRes.data as PracticeQuestion[]);
+    if (vRes.data) setVideos(vRes.data as VideoTutorial[]);
     if (aRes.data) setAnnouncements(aRes.data);
   }, []);
 
@@ -139,6 +153,54 @@ export default function AdminContentScreen() {
     await loadAll();
   }
 
+  async function handleSaveVideo() {
+    const extractedId = extractYouTubeVideoId(youtubeInput);
+    if (!videoTitle.trim()) {
+      setStatusMsg('Video title is required.');
+      return;
+    }
+    if (!extractedId) {
+      setStatusMsg('Enter a valid YouTube URL or 11-character YouTube Video ID.');
+      return;
+    }
+
+    const fullUrl = youtubeInput.trim().startsWith('http')
+      ? youtubeInput.trim()
+      : `https://www.youtube.com/watch?v=${extractedId}`;
+
+    const { error } = await supabase.from('video_tutorials').insert({
+      subject,
+      grade,
+      title: videoTitle.trim(),
+      youtube_url: fullUrl,
+      youtube_video_id: extractedId,
+      is_pro: videoIsPro,
+      created_by: session?.user?.id ?? null,
+    });
+
+    if (error) {
+      setStatusMsg(error.message);
+      return;
+    }
+    setVideoTitle('');
+    setYoutubeInput('');
+    setStatusMsg(`Video tutorial saved (ID: ${extractedId}).`);
+    await loadAll();
+  }
+
+  async function handleDeleteVideo(videoId: string) {
+    const { error } = await supabase
+      .from('video_tutorials')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', videoId);
+    if (error) {
+      setStatusMsg(error.message);
+      return;
+    }
+    setStatusMsg('Video tutorial deleted.');
+    await loadAll();
+  }
+
   async function handlePublishAnnouncement() {
     if (!annTitle.trim() || !annBody.trim()) {
       setStatusMsg('Title and body are required for an announcement.');
@@ -159,18 +221,21 @@ export default function AdminContentScreen() {
     await loadAll();
   }
 
+  const previewVideoId = extractYouTubeVideoId(youtubeInput);
+
   return (
     <ScrollView
       className="flex-1 bg-[#F7F8FC]"
       contentContainerStyle={{ padding: 16, paddingBottom: 36 }}
       keyboardShouldPersistTaps="handled">
-      <Text className="text-2xl font-bold text-[#0F1E36]">Content & Announcements</Text>
+      <Text className="text-2xl font-bold text-[#0F1E36]">Content &amp; Announcements</Text>
 
       <View className="mt-4 flex-row rounded-xl bg-slate-200 p-1">
         {(
           [
             ['lessons', 'Lessons'],
             ['quizzes', 'Quizzes'],
+            ['videos', 'Videos'],
             ['announcements', 'Notices'],
           ] as [ContentTab, string][]
         ).map(([key, label]) => (
@@ -258,117 +323,178 @@ export default function AdminContentScreen() {
               </View>
             </ScrollView>
 
-            <TextInput
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-              placeholder="Topic (e.g., Derivatives, Kinematics)"
-              placeholderTextColor="#94A3B8"
-              value={topic}
-              onChangeText={setTopic}
-            />
-
-            {tab === 'lessons' ? (
+            {tab === 'videos' ? (
               <>
                 <TextInput
                   className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-                  placeholder="Lesson title"
+                  placeholder="Video title (e.g., Grade 12 Limits Explained)"
                   placeholderTextColor="#94A3B8"
-                  value={lessonTitle}
-                  onChangeText={setLessonTitle}
+                  value={videoTitle}
+                  onChangeText={setVideoTitle}
                 />
                 <TextInput
-                  className="min-h-[100px] rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
-                  placeholder="Lesson content & key formulas..."
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                  placeholder="YouTube URL or 11-char Video ID"
                   placeholderTextColor="#94A3B8"
-                  multiline
-                  textAlignVertical="top"
-                  value={lessonBody}
-                  onChangeText={setLessonBody}
+                  autoCapitalize="none"
+                  value={youtubeInput}
+                  onChangeText={setYoutubeInput}
                 />
+                {youtubeInput.trim() ? (
+                  <Text
+                    className={`text-[11px] font-semibold ${previewVideoId ? 'text-green-700' : 'text-red-600'}`}>
+                    {previewVideoId
+                      ? `Extracted Video ID: ${previewVideoId}`
+                      : 'Could not extract an 11-character YouTube Video ID'}
+                  </Text>
+                ) : null}
+                <View className="flex-row items-center justify-between">
+                  <Text className="text-xs font-semibold text-[#0F1E36]">Pro-only tutorial</Text>
+                  <Switch value={videoIsPro} onValueChange={setVideoIsPro} />
+                </View>
                 <Pressable
-                  onPress={handlePublishLesson}
-                  className="min-h-[46px] items-center justify-center rounded-xl bg-[#2563EB]">
-                  <Text className="text-xs font-bold text-white">Publish Lesson</Text>
+                  onPress={handleSaveVideo}
+                  className="min-h-[46px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#2563EB]">
+                  <Video size={16} color="#FFFFFF" />
+                  <Text className="text-xs font-bold text-white">Save Video Tutorial</Text>
                 </Pressable>
               </>
             ) : (
               <>
                 <TextInput
-                  className="min-h-[60px] rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
-                  placeholder="Question prompt"
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                  placeholder="Topic (e.g., Derivatives, Kinematics)"
                   placeholderTextColor="#94A3B8"
-                  multiline
-                  value={questionText}
-                  onChangeText={setQuestionText}
+                  value={topic}
+                  onChangeText={setTopic}
                 />
-                {[
-                  ['Option A', opt0, setOpt0, 0],
-                  ['Option B', opt1, setOpt1, 1],
-                  ['Option C', opt2, setOpt2, 2],
-                  ['Option D', opt3, setOpt3, 3],
-                ].map(([label, val, setter, idx]) => (
-                  <View key={String(label)} className="flex-row items-center gap-2">
-                    <Pressable
-                      onPress={() => setCorrectIdx(idx as number)}
-                      className={`h-8 w-8 items-center justify-center rounded-lg ${correctIdx === idx ? 'bg-[#16A34A]' : 'bg-slate-200'}`}>
-                      <Text className={`text-xs font-bold ${correctIdx === idx ? 'text-white' : 'text-slate-700'}`}>
-                        {String.fromCharCode(65 + (idx as number))}
-                      </Text>
-                    </Pressable>
+
+                {tab === 'lessons' ? (
+                  <>
                     <TextInput
-                      className="min-h-[42px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                      placeholder={String(label)}
+                      className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                      placeholder="Lesson title"
                       placeholderTextColor="#94A3B8"
-                      value={String(val)}
-                      onChangeText={setter as (v: string) => void}
+                      value={lessonTitle}
+                      onChangeText={setLessonTitle}
                     />
-                  </View>
-                ))}
-                <TextInput
-                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                  placeholder="Explanation shown after answering"
-                  placeholderTextColor="#94A3B8"
-                  value={explanation}
-                  onChangeText={setExplanation}
-                />
-                <View className="flex-row items-center justify-between">
-                  <Text className="text-xs font-semibold text-[#0F1E36]">National Exam Question</Text>
-                  <Switch value={isExam} onValueChange={setIsExam} />
-                </View>
-                <Pressable
-                  onPress={handleCreateQuestion}
-                  className="min-h-[46px] items-center justify-center rounded-xl bg-[#2563EB]">
-                  <Text className="text-xs font-bold text-white">Add Practice Question</Text>
-                </Pressable>
+                    <TextInput
+                      className="min-h-[100px] rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
+                      placeholder="Lesson content & key formulas..."
+                      placeholderTextColor="#94A3B8"
+                      multiline
+                      textAlignVertical="top"
+                      value={lessonBody}
+                      onChangeText={setLessonBody}
+                    />
+                    <Pressable
+                      onPress={handlePublishLesson}
+                      className="min-h-[46px] items-center justify-center rounded-xl bg-[#2563EB]">
+                      <Text className="text-xs font-bold text-white">Publish Lesson</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <TextInput
+                      className="min-h-[60px] rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
+                      placeholder="Question prompt"
+                      placeholderTextColor="#94A3B8"
+                      multiline
+                      value={questionText}
+                      onChangeText={setQuestionText}
+                    />
+                    {[
+                      ['Option A', opt0, setOpt0, 0],
+                      ['Option B', opt1, setOpt1, 1],
+                      ['Option C', opt2, setOpt2, 2],
+                      ['Option D', opt3, setOpt3, 3],
+                    ].map(([label, val, setter, idx]) => (
+                      <View key={String(label)} className="flex-row items-center gap-2">
+                        <Pressable
+                          onPress={() => setCorrectIdx(idx as number)}
+                          className={`h-8 w-8 items-center justify-center rounded-lg ${correctIdx === idx ? 'bg-[#16A34A]' : 'bg-slate-200'}`}>
+                          <Text className={`text-xs font-bold ${correctIdx === idx ? 'text-white' : 'text-slate-700'}`}>
+                            {String.fromCharCode(65 + (idx as number))}
+                          </Text>
+                        </Pressable>
+                        <TextInput
+                          className="min-h-[42px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
+                          placeholder={String(label)}
+                          placeholderTextColor="#94A3B8"
+                          value={String(val)}
+                          onChangeText={setter as (v: string) => void}
+                        />
+                      </View>
+                    ))}
+                    <TextInput
+                      className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
+                      placeholder="Explanation shown after answering"
+                      placeholderTextColor="#94A3B8"
+                      value={explanation}
+                      onChangeText={setExplanation}
+                    />
+                    <View className="flex-row items-center justify-between">
+                      <Text className="text-xs font-semibold text-[#0F1E36]">
+                        National Exam Question
+                      </Text>
+                      <Switch value={isExam} onValueChange={setIsExam} />
+                    </View>
+                    <Pressable
+                      onPress={handleCreateQuestion}
+                      className="min-h-[46px] items-center justify-center rounded-xl bg-[#2563EB]">
+                      <Text className="text-xs font-bold text-white">Add Practice Question</Text>
+                    </Pressable>
+                  </>
+                )}
               </>
             )}
           </View>
 
-          {tab === 'lessons'
-            ? lessons.map((item) => (
-                <View key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                  <View className="flex-row items-center justify-between">
+          {tab === 'videos'
+            ? videos.map((v) => (
+                <View
+                  key={v.id}
+                  className="flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4">
+                  <View className="flex-1 pr-3">
                     <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
-                      {item.subject} · Grade {item.grade}
+                      {v.subject} · Grade {v.grade} · {v.is_pro ? 'PRO' : 'FREE'}
                     </Text>
-                    <Pressable
-                      onPress={() => void handleToggleLessonStatus(item)}
-                      className="rounded-full bg-slate-100 px-3 py-1">
-                      <Text className="text-[11px] font-bold uppercase text-[#0F1E36]">
-                        {item.review_status}
-                      </Text>
-                    </Pressable>
+                    <Text className="mt-0.5 text-sm font-bold text-[#0F1E36]">{v.title}</Text>
+                    <Text className="mt-0.5 text-[11px] text-slate-500">
+                      ID: {v.youtube_video_id}
+                    </Text>
                   </View>
-                  <Text className="mt-1 text-sm font-bold text-[#0F1E36]">{item.title}</Text>
+                  <Pressable onPress={() => void handleDeleteVideo(v.id)} className="p-2">
+                    <Trash2 size={18} color="#DC2626" />
+                  </Pressable>
                 </View>
               ))
-            : questions.map((q) => (
-                <View key={q.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                  <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
-                    {q.subject} · Grade {q.grade} · {q.topic}
-                  </Text>
-                  <Text className="mt-1 text-sm font-semibold text-[#0F1E36]">{q.question}</Text>
-                </View>
-              ))}
+            : tab === 'lessons'
+              ? lessons.map((item) => (
+                  <View key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <View className="flex-row items-center justify-between">
+                      <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
+                        {item.subject} · Grade {item.grade}
+                      </Text>
+                      <Pressable
+                        onPress={() => void handleToggleLessonStatus(item)}
+                        className="rounded-full bg-slate-100 px-3 py-1">
+                        <Text className="text-[11px] font-bold uppercase text-[#0F1E36]">
+                          {item.review_status}
+                        </Text>
+                      </Pressable>
+                    </View>
+                    <Text className="mt-1 text-sm font-bold text-[#0F1E36]">{item.title}</Text>
+                  </View>
+                ))
+              : questions.map((q) => (
+                  <View key={q.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
+                      {q.subject} · Grade {q.grade} · {q.topic}
+                    </Text>
+                    <Text className="mt-1 text-sm font-semibold text-[#0F1E36]">{q.question}</Text>
+                  </View>
+                ))}
         </View>
       )}
     </ScrollView>

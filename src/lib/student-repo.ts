@@ -1,5 +1,6 @@
 import { addisTodayKey } from '@/constants/curriculum';
 import { enqueueSyncMutation, generateUuid, getOfflineDb } from '@/lib/offline-db';
+import { syncDailyStudyReminders } from '@/lib/study-reminders';
 import type {
   Flashcard,
   FocusSession,
@@ -7,6 +8,7 @@ import type {
   LearningContent,
   PracticeQuestion,
   StudyNote,
+  StudyStream,
   StudyTask,
 } from '@/types/database';
 
@@ -287,6 +289,10 @@ export async function toggleStudyTask(userId: string, taskId: string): Promise<v
     completed_at: completedAt,
     updated_at: now,
   });
+
+  if (nextCompleted === 1) {
+    void syncDailyStudyReminders({ completedToday: true });
+  }
 }
 
 export async function deleteStudyTask(userId: string, taskId: string): Promise<void> {
@@ -312,15 +318,70 @@ export async function deleteStudyTask(userId: string, taskId: string): Promise<v
   });
 }
 
+const STREAM_SUBJECT_POOLS: Record<StudyStream, string[]> = {
+  natural: ['mathematics', 'physics', 'chemistry', 'biology', 'english'],
+  social: ['mathematics', 'history', 'geography', 'economics', 'english'],
+  general: ['mathematics', 'physics', 'chemistry', 'biology', 'english', 'history', 'geography'],
+};
+
+export async function cleanupDuplicateSuggestedTasks(userId: string): Promise<number> {
+  const db = await getOfflineDb();
+  const rows = await db.getAllAsync<TaskDbRow>(
+    `SELECT * FROM study_tasks
+     WHERE user_id = ? AND deleted_at IS NULL AND completed = 0
+     ORDER BY updated_at ASC`,
+    userId
+  );
+
+  const seen = new Set<string>();
+  const now = new Date().toISOString();
+  let removed = 0;
+
+  for (const r of rows) {
+    const dedupeKey = `${r.scheduled_date}:${r.subject ?? 'general'}:${r.title.trim().toLowerCase()}`;
+    const isDuplicateAptitude = r.subject === 'aptitude' && r.source === 'ai_suggested' && seen.has(`apt:${r.scheduled_date}`);
+    if (seen.has(dedupeKey) || isDuplicateAptitude) {
+      await db.runAsync(
+        'UPDATE study_tasks SET deleted_at = ?, updated_at = ? WHERE id = ?',
+        now,
+        now,
+        r.id
+      );
+      await enqueueSyncMutation('study_tasks', r.id, 'delete', {
+        ...mapTask(r),
+        deleted_at: now,
+        updated_at: now,
+      });
+      removed += 1;
+    } else {
+      seen.add(dedupeKey);
+      if (r.subject === 'aptitude') seen.add(`apt:${r.scheduled_date}`);
+    }
+  }
+  return removed;
+}
+
 export async function suggestWeeklyPlan(params: {
   userId: string;
   subjects: string[];
+  stream?: StudyStream | null;
   minutesPerDay: number;
 }): Promise<number> {
+  await cleanupDuplicateSuggestedTasks(params.userId);
+
+  const streamPool = STREAM_SUBJECT_POOLS[params.stream ?? 'general'] ?? STREAM_SUBJECT_POOLS.general;
+  const cleanedUserSubjects = Array.from(
+    new Set(params.subjects.map((s) => s.trim().toLowerCase()).filter(Boolean))
+  );
   const pool =
-    params.subjects.length > 0
-      ? params.subjects
-      : ['mathematics', 'physics', 'chemistry', 'biology', 'english'];
+    cleanedUserSubjects.length >= 2
+      ? cleanedUserSubjects
+      : Array.from(new Set([...cleanedUserSubjects.filter((s) => s !== 'aptitude'), ...streamPool]));
+
+  const existingTasks = await listStudyTasks(params.userId);
+  const existingDaySubject = new Set(
+    existingTasks.map((t) => `${t.scheduled_date}:${(t.subject ?? '').toLowerCase()}`)
+  );
 
   const perTaskMinutes = Math.max(20, Math.min(60, Math.round(params.minutesPerDay)));
   const today = new Date();
@@ -330,6 +391,10 @@ export async function suggestWeeklyPlan(params: {
     const d = new Date(today.getTime() + i * 86400000);
     const dateKey = addisTodayKey(d);
     const subject = pool[i % pool.length];
+    if (existingDaySubject.has(`${dateKey}:${subject}`)) {
+      continue;
+    }
+
     const label = subject.charAt(0).toUpperCase() + subject.slice(1);
     await createStudyTask({
       userId: params.userId,
@@ -339,6 +404,7 @@ export async function suggestWeeklyPlan(params: {
       durationMinutes: perTaskMinutes,
       source: 'ai_suggested',
     });
+    existingDaySubject.add(`${dateKey}:${subject}`);
     created += 1;
   }
   return created;
@@ -596,6 +662,9 @@ export async function logFocusSession(params: {
     session.updated_at
   );
   await enqueueSyncMutation('focus_sessions', session.id, 'upsert', { ...session });
+  if (session.completed) {
+    void syncDailyStudyReminders({ completedToday: true });
+  }
   return session;
 }
 
@@ -773,18 +842,66 @@ export async function recordPracticeAttempt(params: {
     attempt.updated_at
   );
   await enqueueSyncMutation('practice_attempts', attempt.id, 'upsert', attempt);
+  void syncDailyStudyReminders({ completedToday: true });
 
-  // Incorrect answers create a revision task in the student's study planner
+  // Incorrect answers create a revision task in the student's study planner (deduplicated per day)
   if (!params.isCorrect) {
-    await createStudyTask({
-      userId: params.userId,
-      title: `Revise ${params.topic} (${params.subject})`,
-      subject: params.subject,
-      scheduledDate: addisTodayKey(),
-      durationMinutes: 25,
-      source: 'wrong_answer',
-    });
+    const revisionTitle = `Revise ${params.topic} (${params.subject})`;
+    const todayKey = addisTodayKey();
+    const existing = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM study_tasks
+       WHERE user_id = ? AND scheduled_date = ? AND title = ? AND deleted_at IS NULL`,
+      params.userId,
+      todayKey,
+      revisionTitle
+    );
+    if (!existing) {
+      await createStudyTask({
+        userId: params.userId,
+        title: revisionTitle,
+        subject: params.subject,
+        scheduledDate: todayKey,
+        durationMinutes: 25,
+        source: 'wrong_answer',
+      });
+    }
   }
+}
+
+export interface SubjectProgress {
+  attempted: number;
+  total: number;
+  percent: number;
+}
+
+export async function getSubjectProgressMap(
+  userId: string
+): Promise<Record<string, SubjectProgress>> {
+  await ensureLocalCurriculumSeed();
+  const db = await getOfflineDb();
+
+  const [questionTotals, attemptTotals] = await Promise.all([
+    db.getAllAsync<{ subject: string; total: number }>(
+      'SELECT subject, COUNT(*) as total FROM practice_questions_cache GROUP BY subject'
+    ),
+    db.getAllAsync<{ subject: string; attempted: number }>(
+      `SELECT subject, COUNT(DISTINCT COALESCE(question_id, id)) as attempted
+       FROM practice_attempts WHERE user_id = ? GROUP BY subject`,
+      userId
+    ),
+  ]);
+
+  const map: Record<string, SubjectProgress> = {};
+  for (const row of questionTotals) {
+    map[row.subject] = { attempted: 0, total: row.total, percent: 0 };
+  }
+  for (const row of attemptTotals) {
+    const prev = map[row.subject] ?? { attempted: 0, total: row.attempted, percent: 0 };
+    const total = Math.max(prev.total, row.attempted);
+    const percent = total > 0 ? Math.min(100, Math.round((row.attempted / total) * 100)) : 0;
+    map[row.subject] = { attempted: row.attempted, total, percent };
+  }
+  return map;
 }
 
 // ----------------------------------------------------------------------------
@@ -829,7 +946,14 @@ export async function getDashboardStats(userId: string): Promise<DashboardStats>
   const todayFocusMinutes = Math.round(
     todayFocusRows.reduce((sum, r) => sum + r.actual_seconds, 0) / 60
   );
-  const todayTasks = todayTasksRows.map(mapTask);
+  const mappedTasks = todayTasksRows.map(mapTask);
+  const seenTaskKeys = new Set<string>();
+  const todayTasks = mappedTasks.filter((t) => {
+    const k = `${t.subject ?? ''}:${t.title.trim().toLowerCase()}`;
+    if (seenTaskKeys.has(k)) return false;
+    seenTaskKeys.add(k);
+    return true;
+  });
   const todayCompletedTasks = todayTasks.filter((t) => t.completed).length;
   const totalAttempts = attemptStats?.total ?? 0;
   const accuracyPercent =

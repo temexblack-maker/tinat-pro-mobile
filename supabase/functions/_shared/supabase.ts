@@ -24,28 +24,135 @@ export function addisDayKey(date = new Date()): string {
 export async function requireAuth(req: Request) {
   const authHeader = req.headers.get('Authorization');
   if (!authHeader) {
-    throw new Response(JSON.stringify({ error: 'Missing Authorization header.' }), {
-      status: 401,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    throw jsonResponse({ error: 'Missing Authorization header. Please sign in again.' }, 401);
+  }
+
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!token) {
+    throw jsonResponse({ error: 'Empty Bearer token. Please sign in again.' }, 401);
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? serviceRoleKey;
 
   const userClient = createClient(supabaseUrl, anonKey, {
-    global: { headers: { Authorization: authHeader } },
+    global: { headers: { Authorization: `Bearer ${token}` } },
   });
   const {
     data: { user },
     error,
-  } = await userClient.auth.getUser();
+  } = await userClient.auth.getUser(token);
 
   if (error || !user) {
-    throw jsonResponse({ error: 'Invalid or expired session.' }, 401);
+    throw jsonResponse(
+      { error: error?.message ? `Session invalid: ${error.message}` : 'Invalid or expired session.' },
+      401
+    );
   }
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey);
   return { user, adminClient };
+}
+
+const PREFERRED_GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.0-flash',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+];
+
+async function discoverFlashModels(geminiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      models?: { name?: string; supportedGenerationMethods?: string[] }[];
+    };
+    return (data.models ?? [])
+      .filter(
+        (m) =>
+          m.name &&
+          m.supportedGenerationMethods?.includes('generateContent') &&
+          /flash/i.test(m.name)
+      )
+      .map((m) => m.name!.replace(/^models\//, ''))
+      .reverse();
+  } catch {
+    return [];
+  }
+}
+
+export async function callGeminiWithFallback(
+  geminiKey: string,
+  payload: Record<string, unknown>
+): Promise<{ model: string; data: Record<string, unknown> }> {
+  const failures: string[] = [];
+  const tried = new Set<string>();
+
+  async function tryModels(models: string[]) {
+    for (const model of models) {
+      if (tried.has(model)) continue;
+      tried.add(model);
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        return { model, data };
+      }
+
+      const errText = await res.text();
+      let reason = errText;
+      try {
+        const parsed = JSON.parse(errText) as { error?: { message?: string } };
+        if (parsed?.error?.message) reason = parsed.error.message;
+      } catch {
+        // keep raw text
+      }
+
+      console.error(`Gemini model ${model} failed (${res.status}):`, reason);
+      failures.push(`${model} (${res.status}): ${reason}`);
+
+      // Key invalid / permission denied / bad request: don't waste retries on other models
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        throw jsonResponse(
+          {
+            error: `Gemini API key/request rejected (${res.status}): ${reason}`,
+            geminiStatus: res.status,
+          },
+          res.status === 400 ? 400 : 502
+        );
+      }
+    }
+    return null;
+  }
+
+  const firstPass = await tryModels(PREFERRED_GEMINI_MODELS);
+  if (firstPass) return firstPass;
+
+  const discovered = await discoverFlashModels(geminiKey);
+  if (discovered.length > 0) {
+    const secondPass = await tryModels(discovered);
+    if (secondPass) return secondPass;
+  }
+
+  throw jsonResponse(
+    {
+      error: `All Gemini flash models failed. Last error: ${failures[failures.length - 1] ?? 'Unknown error'}`,
+      attempts: failures,
+    },
+    502
+  );
 }

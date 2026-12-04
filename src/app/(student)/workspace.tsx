@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { FlashcardsTab } from '@/components/workspace/FlashcardsTab';
 import { NotesTab } from '@/components/workspace/NotesTab';
@@ -7,7 +8,14 @@ import { PlannerTab } from '@/components/workspace/PlannerTab';
 type WorkspaceTab = 'planner' | 'notes' | 'flashcards';
 
 export default function WorkspaceScreen() {
+  const params = useLocalSearchParams<{ tab?: string }>();
   const [tab, setTab] = useState<WorkspaceTab>('planner');
+
+  useEffect(() => {
+    if (params.tab === 'notes' || params.tab === 'flashcards' || params.tab === 'planner') {
+      setTab(params.tab);
+    }
+  }, [params.tab]);
 
   return (
     <ScrollView
@@ -16,7 +24,7 @@ export default function WorkspaceScreen() {
       keyboardShouldPersistTaps="handled">
       <Text className="text-2xl font-bold text-[#0F1E36]">Study Workspace</Text>
       <Text className="mt-1 text-sm text-slate-500">
-        Offline-first planner, private notes & spaced-repetition cards.
+        Offline-first planner, private notes &amp; spaced-repetition cards.
       </Text>
 
       <View className="mt-4 mb-4 flex-row rounded-xl bg-slate-200 p-1">

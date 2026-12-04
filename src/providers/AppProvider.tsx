@@ -3,8 +3,14 @@ import NetInfo from '@react-native-community/netinfo';
 import type { Session } from '@supabase/supabase-js';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import {
+  DEFAULT_APP_SETTINGS,
+  fetchGlobalAppSettings,
+  type NormalizedAppSettings,
+} from '@/lib/app-settings';
 import { getOfflineDb, getPendingOutboxCount } from '@/lib/offline-db';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { syncDailyStudyReminders } from '@/lib/study-reminders';
 import { syncAll } from '@/lib/sync-engine';
 import type { Profile } from '@/types/database';
 
@@ -14,6 +20,7 @@ const ADMIN_PREVIEW_KEY = 'tinat:admin_preview_student_v1';
 interface AppContextValue {
   session: Session | null;
   profile: Profile | null;
+  appSettings: NormalizedAppSettings;
   loading: boolean;
   isOnline: boolean;
   syncStatus: 'idle' | 'syncing' | 'error';
@@ -23,6 +30,7 @@ interface AppContextValue {
   previewAsStudent: boolean;
   setPreviewAsStudent: (value: boolean) => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshSettings: () => Promise<void>;
   triggerSync: () => Promise<void>;
   notifyLocalChange: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -33,6 +41,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [appSettings, setAppSettings] = useState<NormalizedAppSettings>(DEFAULT_APP_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'error'>('idle');
@@ -42,6 +51,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [previewAsStudent, setPreviewState] = useState(false);
 
   const wasOnlineRef = useRef(true);
+
+  const refreshSettings = useCallback(async () => {
+    const next = await fetchGlobalAppSettings();
+    setAppSettings(next);
+  }, []);
 
   const loadProfileForUser = useCallback(async (userId: string) => {
     if (!isSupabaseConfigured) return;
@@ -67,7 +81,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     setSyncStatus('syncing');
     try {
-      const res = await syncAll(userId);
+      const [res] = await Promise.all([syncAll(userId), refreshSettings()]);
       setPendingSyncCount(res.pendingCount);
       setLastSyncedAt(new Date().toISOString());
       setSyncStatus('idle');
@@ -77,7 +91,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       setSyncStatus('error');
     }
-  }, [isOnline, session?.user?.id]);
+  }, [isOnline, refreshSettings, session?.user?.id]);
 
   const notifyLocalChange = useCallback(async () => {
     setDataVersion((v) => v + 1);
@@ -131,7 +145,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (mounted) {
             setSession(data.session);
             if (data.session?.user) {
-              await loadProfileForUser(data.session.user.id).catch(() => {});
+              await Promise.all([
+                loadProfileForUser(data.session.user.id).catch(() => {}),
+                refreshSettings().catch(() => {}),
+              ]);
             }
           }
         }
@@ -143,7 +160,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const { data: authSub } = supabase.auth.onAuthStateChange(async (_event, nextSession) => {
       setSession(nextSession);
       if (nextSession?.user) {
-        await loadProfileForUser(nextSession.user.id).catch(() => {});
+        await Promise.all([
+          loadProfileForUser(nextSession.user.id).catch(() => {}),
+          refreshSettings().catch(() => {}),
+        ]);
       } else {
         setProfile(null);
         setPreviewState(false);
@@ -155,11 +175,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
       authSub.subscription.unsubscribe();
     };
-  }, [loadProfileForUser]);
+  }, [loadProfileForUser, refreshSettings]);
 
   useEffect(() => {
-    if (session?.user?.id && isOnline) {
-      void triggerSync();
+    if (session?.user?.id) {
+      void syncDailyStudyReminders();
+      if (isOnline) {
+        void triggerSync();
+      }
     }
   }, [session?.user?.id, isOnline, triggerSync]);
 
@@ -187,6 +210,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         session,
         profile,
+        appSettings,
         loading,
         isOnline,
         syncStatus,
@@ -196,6 +220,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         previewAsStudent,
         setPreviewAsStudent,
         refreshProfile,
+        refreshSettings,
         triggerSync,
         notifyLocalChange,
         signOut,

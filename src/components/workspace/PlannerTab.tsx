@@ -43,6 +43,7 @@ export function PlannerTab() {
   const [duration, setDuration] = useState(30);
   const [taskDate, setTaskDate] = useState(weekDays[0].key);
   const [planMinutes, setPlanMinutes] = useState(profile?.daily_goal_minutes ?? 60);
+  const [planNotice, setPlanNotice] = useState('');
 
   const load = useCallback(async () => {
     if (!userId) return;
@@ -72,11 +73,17 @@ export function PlannerTab() {
 
   async function handleSuggestWeek() {
     if (!userId) return;
-    await suggestWeeklyPlan({
+    const created = await suggestWeeklyPlan({
       userId,
       subjects: profile?.selected_subjects ?? [],
+      stream: profile?.stream,
       minutesPerDay: planMinutes,
     });
+    setPlanNotice(
+      created > 0
+        ? `Added ${created} balanced tasks across your stream subjects.`
+        : 'Your 7-day plan already has tasks scheduled across your subjects.'
+    );
     await notifyLocalChange();
   }
 
@@ -112,6 +119,9 @@ export function PlannerTab() {
             <Text className="text-xs font-semibold text-white">Suggest week</Text>
           </Pressable>
         </View>
+        {planNotice ? (
+          <Text className="mt-2 text-xs font-medium text-[#2563EB]">{planNotice}</Text>
+        ) : null}
       </View>
 
       {/* Day filter + Add button */}

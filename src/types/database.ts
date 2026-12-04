@@ -8,6 +8,8 @@ export interface Profile {
   id: string;
   email: string;
   nickname: string;
+  full_name: string | null;
+  phone?: string | null;
   role: UserRole;
   tier: SubscriptionTier;
   tier_expires_at: string | null;
@@ -36,6 +38,11 @@ export interface AppSettings {
   id: string;
   daily_ai_budget: number;
   max_pdf_pages: number;
+  pro_price_etb?: number;
+  basic_daily_ai_limit?: number;
+  pro_daily_ai_limit?: number;
+  telebirr_account?: string;
+  cbe_account?: string;
   plans: PlanConfig[];
   payment_instructions: Record<string, { label: string; account: string }>;
   updated_at: string;
@@ -53,6 +60,20 @@ export interface LearningContent {
   storage_path: string | null;
   video_url: string | null;
   review_status: 'draft' | 'reviewed' | 'archived';
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface VideoTutorial {
+  id: string;
+  subject: string;
+  grade: GradeLevel;
+  title: string;
+  youtube_url: string;
+  youtube_video_id: string;
+  is_pro: boolean;
+  created_by: string | null;
+  created_at: string;
   updated_at: string;
   deleted_at: string | null;
 }
@@ -137,7 +158,7 @@ export interface PaymentRecord {
   payment_method: string;
   transaction_ref: string;
   payment_date: string;
-  receipt_path: string;
+  receipt_path: string | null;
   status: 'pending' | 'approved' | 'rejected';
   admin_note: string | null;
   reviewed_by: string | null;

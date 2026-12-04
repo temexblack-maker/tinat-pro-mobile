@@ -659,6 +659,13 @@ create policy "audit_logs_admin_select" on public.audit_logs
 create policy "audit_logs_admin_insert" on public.audit_logs
   for insert with check (public.is_admin());
 
+-- Ensure schema & table privileges exist alongside RLS policies
+grant usage on schema public to anon, authenticated, service_role;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant execute on all functions in schema public to authenticated, service_role;
+
 -- ----------------------------------------------------------------------------
 -- 9. STORAGE BUCKETS & OBJECT POLICIES
 -- ----------------------------------------------------------------------------

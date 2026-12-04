@@ -14,8 +14,26 @@ export async function invokeEdgeFunction<TResponse>(
   );
 
   if (error) {
-    throw new Error(error.message || `Function ${functionName} failed.`);
+    let detailedMessage = error.message || `Function ${functionName} failed.`;
+    const context = (error as { context?: Response }).context;
+    if (context && typeof context.text === 'function') {
+      try {
+        const raw = await context.text();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as { error?: string; message?: string };
+            detailedMessage = parsed.error || parsed.message || detailedMessage;
+          } catch {
+            detailedMessage = raw;
+          }
+        }
+      } catch {
+        // fallback to default error.message
+      }
+    }
+    throw new Error(detailedMessage);
   }
+
   if (data && typeof data === 'object' && 'error' in data && data.error) {
     throw new Error(data.error);
   }

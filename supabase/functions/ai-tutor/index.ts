@@ -1,4 +1,9 @@
-import { corsHeaders, jsonResponse, requireAuth } from '../_shared/supabase.ts';
+import {
+  callGeminiWithFallback,
+  corsHeaders,
+  jsonResponse,
+  requireAuth,
+} from '../_shared/supabase.ts';
 
 interface TutorRequest {
   prompt: string;
@@ -21,7 +26,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Prompt must be between 1 and 4000 characters.' }, 400);
     }
 
-    const geminiKey = Deno.env.get('GEMINI_API_KEY');
+    const geminiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
     if (!geminiKey) {
       return jsonResponse({ error: 'Server Gemini key is not configured.' }, 500);
     }
@@ -30,11 +35,12 @@ Deno.serve(async (req) => {
       .from('profiles')
       .select('grade, stream, language, tier')
       .eq('id', user.id)
-      .single();
+      .maybeSingle();
 
     const lang = body.language ?? profile?.language ?? 'en';
     const gradeLabel = body.grade ?? profile?.grade ?? 'Grades 9-12';
-    const subjectLabel = body.subject && body.subject !== 'all' ? body.subject : 'General Studies';
+    const subjectLabel =
+      body.subject && body.subject !== 'all' ? body.subject : 'General Studies';
 
     const systemInstruction = [
       'You are Tinat (ጥናት), a patient Ethiopian secondary school study coach.',
@@ -53,34 +59,25 @@ Deno.serve(async (req) => {
       { role: 'user', parts: [{ text: prompt }] },
     ];
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents,
-          generationConfig: { temperature: 0.4, maxOutputTokens: 1200 },
-        }),
-      }
-    );
+    const { model, data } = await callGeminiWithFallback(geminiKey, {
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      generationConfig: { temperature: 0.4, maxOutputTokens: 1200 },
+    });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error('Gemini tutor error:', res.status, errText);
-      return jsonResponse({ error: 'AI tutor request failed. Please try again.' }, 502);
-    }
-
-    const data = await res.json();
+    const candidates = (data?.candidates ?? []) as {
+      content?: { parts?: { text?: string }[] };
+    }[];
     const reply =
-      data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? '').join('') ??
-      '';
+      candidates[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
 
-    return jsonResponse({ reply: reply.trim() });
+    return jsonResponse({ reply: reply.trim(), model });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('ai-tutor unhandled error:', err);
-    return jsonResponse({ error: 'Unexpected error in AI tutor.' }, 500);
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : 'Unexpected error in AI tutor.' },
+      500
+    );
   }
 });

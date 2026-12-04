@@ -1,0 +1,12 @@
+project_id = "aqsdxcdcbfzebaenmvyk"
+
+# Disable legacy HS256 gateway check so ES256 user JWTs reach each function's
+# requireAuth() handler, which validates tokens via Supabase Auth getUser(token).
+[functions.ai-tutor]
+verify_jwt = false
+
+[functions.ai-generate-notes]
+verify_jwt = false
+
+[functions.livekit-token]
+verify_jwt = false

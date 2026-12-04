@@ -1,10 +1,22 @@
+import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, CheckCircle2, Clock, ImagePlus, XCircle } from 'lucide-react-native';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Crown,
+  ImagePlus,
+  MessageCircle,
+  XCircle,
+} from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Pressable,
   ScrollView,
   Text,
@@ -12,44 +24,37 @@ import {
   View,
 } from 'react-native';
 import { addisTodayKey } from '@/constants/curriculum';
+import { isProTier } from '@/lib/app-settings';
 import { uriToArrayBuffer } from '@/lib/edge-functions';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
-import type { AppSettings, PaymentRecord, PlanConfig } from '@/types/database';
-
-const FALLBACK_PLANS: PlanConfig[] = [
-  { tier: 'free', price: 0, period: 'forever', ai: 2, live: 1 },
-  { tier: 'pro', price: 300, period: 'monthly', ai: 20, live: 10 },
-  { tier: 'vip', price: 800, period: 'monthly', ai: 100, live: 50 },
-];
+import type { PaymentRecord } from '@/types/database';
 
 const PAYMENT_METHODS = ['Telebirr', 'CBE', 'Amole'] as const;
 
 export default function BillingScreen() {
   const router = useRouter();
-  const { session, profile, isOnline, refreshProfile } = useApp();
+  const { session, profile, appSettings, isOnline, refreshProfile, refreshSettings } = useApp();
   const userId = session?.user?.id;
 
-  const [plans, setPlans] = useState<PlanConfig[]>(FALLBACK_PLANS);
-  const [instructions, setInstructions] = useState<
-    Record<string, { label: string; account: string }>
-  >({});
   const [history, setHistory] = useState<PaymentRecord[]>([]);
-
-  const [requestedTier, setRequestedTier] = useState<'pro' | 'vip'>('pro');
   const [method, setMethod] = useState<(typeof PAYMENT_METHODS)[number]>('Telebirr');
   const [txRef, setTxRef] = useState('');
   const [paymentDate, setPaymentDate] = useState(addisTodayKey());
   const [receiptUri, setReceiptUri] = useState<string | null>(null);
   const [receiptMime, setReceiptMime] = useState<string>('image/jpeg');
+  const [copiedKey, setCopiedKey] = useState<'telebirr' | 'cbe' | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+
+  const proActive = isProTier(profile?.tier);
 
   const loadBilling = useCallback(async () => {
     if (!userId || !isOnline || !isSupabaseConfigured) return;
 
-    const [{ data: settingsData }, { data: paymentsData }] = await Promise.all([
-      supabase.from('app_settings').select('*').eq('id', 'global').maybeSingle(),
+    const [, paymentsRes] = await Promise.all([
+      refreshSettings(),
       supabase
         .from('payments')
         .select('*')
@@ -57,32 +62,26 @@ export default function BillingScreen() {
         .order('created_at', { ascending: false }),
     ]);
 
-    if (settingsData) {
-      const s = settingsData as AppSettings;
-      if (Array.isArray(s.plans) && s.plans.length > 0) setPlans(s.plans);
-      if (s.payment_instructions) setInstructions(s.payment_instructions);
+    if (paymentsRes.data) {
+      setHistory(paymentsRes.data as PaymentRecord[]);
     }
-    if (paymentsData) {
-      setHistory(paymentsData as PaymentRecord[]);
-    }
-  }, [isOnline, userId]);
+  }, [isOnline, refreshSettings, userId]);
 
   useEffect(() => {
     void loadBilling();
   }, [loadBilling]);
 
-  const selectedPlan = plans.find((p) => p.tier === requestedTier) ?? {
-    tier: requestedTier,
-    price: requestedTier === 'pro' ? 300 : 800,
-    period: 'monthly',
-    ai: 20,
-    live: 10,
-  };
+  async function handleCopyAccount(kind: 'telebirr' | 'cbe', value: string) {
+    if (!value) return;
+    await Clipboard.setStringAsync(value);
+    setCopiedKey(kind);
+    setTimeout(() => setCopiedKey(null), 1800);
+  }
 
   async function pickReceiptImage() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      setStatusMsg('Gallery permission is needed to attach your payment receipt.');
+      setStatusMsg('Gallery permission is needed to attach a receipt screenshot.');
       return;
     }
 
@@ -101,15 +100,11 @@ export default function BillingScreen() {
   async function handleSubmitPayment() {
     if (!userId) return;
     if (!isOnline) {
-      setStatusMsg('Connect to the internet to submit payment evidence.');
+      setStatusMsg('Connect to the internet to submit your payment transaction reference.');
       return;
     }
     if (!txRef.trim()) {
-      setStatusMsg('Enter your Telebirr, CBE, or Amole transaction reference.');
-      return;
-    }
-    if (!receiptUri) {
-      setStatusMsg('Attach a screenshot or photo of your payment receipt.');
+      setStatusMsg('Enter your SMS Transaction Reference ID from Telebirr, CBE, or Amole.');
       return;
     }
 
@@ -117,25 +112,28 @@ export default function BillingScreen() {
     setStatusMsg('');
 
     try {
-      const ext = receiptMime.includes('png') ? 'png' : 'jpg';
-      const storagePath = `${userId}/${Date.now()}_receipt.${ext}`;
-      const fileBuffer = await uriToArrayBuffer(receiptUri);
+      let storagePath = '';
+      if (receiptUri) {
+        const ext = receiptMime.includes('png') ? 'png' : 'jpg';
+        storagePath = `${userId}/${Date.now()}_receipt.${ext}`;
+        const fileBuffer = await uriToArrayBuffer(receiptUri);
 
-      const { error: uploadErr } = await supabase.storage
-        .from('payment-receipts')
-        .upload(storagePath, fileBuffer, {
-          contentType: receiptMime,
-          upsert: false,
-        });
+        const { error: uploadErr } = await supabase.storage
+          .from('payment-receipts')
+          .upload(storagePath, fileBuffer, {
+            contentType: receiptMime,
+            upsert: false,
+          });
 
-      if (uploadErr) {
-        throw new Error(uploadErr.message);
+        if (uploadErr) {
+          throw new Error(uploadErr.message);
+        }
       }
 
       const { error: insertErr } = await supabase.from('payments').insert({
         user_id: userId,
-        requested_tier: requestedTier,
-        amount_etb: selectedPlan.price,
+        requested_tier: 'pro',
+        amount_etb: appSettings.proPriceEtb,
         payment_method: method,
         transaction_ref: txRef.trim(),
         payment_date: paymentDate.trim() || addisTodayKey(),
@@ -149,7 +147,8 @@ export default function BillingScreen() {
 
       setTxRef('');
       setReceiptUri(null);
-      setStatusMsg('Payment receipt submitted for administrator review.');
+      setSubmittedSuccess(true);
+      setStatusMsg('');
       await Promise.all([loadBilling(), refreshProfile()]);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Unable to submit payment.');
@@ -169,68 +168,133 @@ export default function BillingScreen() {
           <ArrowLeft size={18} color="#0F1E36" />
         </Pressable>
         <View>
-          <Text className="text-xl font-bold text-[#0F1E36]">Plans & Payments</Text>
+          <Text className="text-xl font-bold text-[#0F1E36]">Upgrade to Pro</Text>
           <Text className="text-xs text-slate-500">
-            Current tier: {(profile?.tier ?? 'free').toUpperCase()}
+            Current plan: {proActive ? 'Pro' : 'Basic (Free)'}
           </Text>
         </View>
       </View>
 
-      {/* Plan comparison cards */}
-      <View className="mt-4 gap-2.5">
-        {plans.map((p) => {
-          const isCurrent = profile?.tier === p.tier;
-          const isSelected = p.tier !== 'free' && requestedTier === p.tier;
-          return (
-            <Pressable
-              key={p.tier}
-              onPress={() => {
-                if (p.tier === 'pro' || p.tier === 'vip') {
-                  setRequestedTier(p.tier);
-                }
-              }}
-              className={`rounded-2xl border p-4 ${isSelected ? 'border-[#2563EB] bg-blue-50' : 'border-slate-200 bg-white'}`}>
-              <View className="flex-row items-center justify-between">
-                <Text className="text-base font-bold uppercase text-[#0F1E36]">
-                  {p.tier === 'vip' ? 'VIP+' : p.tier}
-                </Text>
-                <Text className="text-base font-bold text-[#2563EB]">
-                  {p.price} ETB{' '}
-                  <Text className="text-xs font-normal text-slate-500">/ {p.period}</Text>
-                </Text>
-              </View>
-              <Text className="mt-1 text-xs text-slate-600">
-                {p.ai} AI documents/day · {p.live} Live study sessions/day
-              </Text>
-              {isCurrent ? (
-                <Text className="mt-1.5 text-[11px] font-bold text-green-700">ACTIVE PLAN</Text>
-              ) : null}
-            </Pressable>
-          );
-        })}
+      {/* Plan Comparison: Basic (Free) vs Pro */}
+      <View className="mt-4 flex-row gap-3">
+        <View
+          className={`flex-1 rounded-2xl border p-4 ${!proActive ? 'border-[#0F1E36] bg-white' : 'border-slate-200 bg-white'}`}>
+          <Text className="text-xs font-bold uppercase text-slate-500">Basic (Free)</Text>
+          <Text className="mt-1 text-xl font-bold text-[#0F1E36]">0 ETB</Text>
+          <View className="mt-2.5 gap-1">
+            <Text className="text-xs text-slate-600">
+              • {appSettings.basicDailyAiLimit} AI Tutor / day
+            </Text>
+            <Text className="text-xs text-slate-600">• Offline Planner &amp; Notes</Text>
+            <Text className="text-xs text-slate-600">• Practice Quizzes</Text>
+          </View>
+          {!proActive ? (
+            <Text className="mt-3 text-[11px] font-bold text-[#2563EB]">CURRENT PLAN</Text>
+          ) : null}
+        </View>
+
+        <View className="flex-1 rounded-2xl border-2 border-[#D9A441] bg-[#0F1E36] p-4">
+          <View className="flex-row items-center gap-1.5">
+            <Crown size={14} color="#D9A441" />
+            <Text className="text-xs font-bold uppercase text-[#D9A441]">Pro</Text>
+          </View>
+          <Text className="mt-1 text-xl font-bold text-white">
+            {appSettings.proPriceEtb} ETB
+            <Text className="text-xs font-normal text-slate-300"> /mo</Text>
+          </Text>
+          <View className="mt-2.5 gap-1">
+            <Text className="text-xs text-slate-200">
+              • {appSettings.proDailyAiLimit} AI requests / day
+            </Text>
+            <Text className="text-xs text-slate-200">• PDF → AI Notes &amp; Cards</Text>
+            <Text className="text-xs text-slate-200">• Full YouTube Tutorials</Text>
+          </View>
+          {proActive ? (
+            <Text className="mt-3 text-[11px] font-bold text-green-400">ACTIVE PLAN</Text>
+          ) : null}
+        </View>
       </View>
 
-      {/* Payment instructions */}
-      {Object.keys(instructions).length > 0 ? (
-        <View className="mt-4 rounded-2xl border border-slate-200 bg-white p-4">
-          <Text className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Transfer Instructions
-          </Text>
-          <View className="mt-2 gap-1.5">
-            {Object.entries(instructions).map(([key, info]) => (
-              <View key={key} className="flex-row justify-between">
-                <Text className="text-xs font-semibold text-[#0F1E36]">{info.label}</Text>
-                <Text className="text-xs text-slate-600">{info.account}</Text>
-              </View>
-            ))}
+      {/* Admin Telebirr & CBE Account Numbers with Copy button */}
+      <View className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 gap-3">
+        <Text className="text-xs font-bold uppercase tracking-wider text-slate-500">
+          Transfer {appSettings.proPriceEtb} ETB to one of these accounts
+        </Text>
+
+        <View className="flex-row items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-3">
+          <View className="flex-1 pr-2">
+            <Text className="text-xs font-bold text-[#0F1E36]">Telebirr Account</Text>
+            <Text className="mt-0.5 text-sm font-semibold text-[#2563EB]">
+              {appSettings.telebirrAccount || 'Not configured yet'}
+            </Text>
           </View>
+          {appSettings.telebirrAccount ? (
+            <Pressable
+              onPress={() => void handleCopyAccount('telebirr', appSettings.telebirrAccount)}
+              className="flex-row items-center gap-1 rounded-lg bg-white border border-slate-200 px-3 py-2">
+              {copiedKey === 'telebirr' ? (
+                <Check size={14} color="#16A34A" />
+              ) : (
+                <Copy size={14} color="#0F1E36" />
+              )}
+              <Text className="text-xs font-semibold text-[#0F1E36]">
+                {copiedKey === 'telebirr' ? 'Copied' : 'Copy'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+
+        <View className="flex-row items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-3">
+          <View className="flex-1 pr-2">
+            <Text className="text-xs font-bold text-[#0F1E36]">CBE Account</Text>
+            <Text className="mt-0.5 text-sm font-semibold text-[#2563EB]">
+              {appSettings.cbeAccount || 'Not configured yet'}
+            </Text>
+          </View>
+          {appSettings.cbeAccount ? (
+            <Pressable
+              onPress={() => void handleCopyAccount('cbe', appSettings.cbeAccount)}
+              className="flex-row items-center gap-1 rounded-lg bg-white border border-slate-200 px-3 py-2">
+              {copiedKey === 'cbe' ? (
+                <Check size={14} color="#16A34A" />
+              ) : (
+                <Copy size={14} color="#0F1E36" />
+              )}
+              <Text className="text-xs font-semibold text-[#0F1E36]">
+                {copiedKey === 'cbe' ? 'Copied' : 'Copy'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      {/* Submission confirmation card */}
+      {submittedSuccess ? (
+        <View className="mt-4 rounded-2xl border border-green-300 bg-green-50 p-4 gap-3">
+          <View className="flex-row items-center gap-2">
+            <CheckCircle2 size={20} color="#16A34A" />
+            <Text className="flex-1 text-sm font-bold text-green-900">
+              Payment submitted — usually verified within 30 minutes
+            </Text>
+          </View>
+          <Text className="text-xs leading-4 text-green-800">
+            Your transaction reference is in the admin review queue. Pro features unlock automatically once approved.
+          </Text>
+          <Pressable
+            onPress={() => void Linking.openURL('https://t.me/temextech')}
+            className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#0088CC]">
+            <MessageCircle size={16} color="#FFFFFF" />
+            <Text className="text-xs font-bold text-white">
+              Need help? Message Support on Telegram
+            </Text>
+          </Pressable>
         </View>
       ) : null}
 
       {/* Submission form */}
       <View className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 gap-3.5">
         <Text className="text-base font-bold text-[#0F1E36]">
-          Upgrade to {requestedTier === 'vip' ? 'VIP+' : 'PRO'} ({selectedPlan.price} ETB)
+          Submit Payment Reference ({appSettings.proPriceEtb} ETB)
         </Text>
 
         <View className="flex-row gap-2">
@@ -248,10 +312,12 @@ export default function BillingScreen() {
         </View>
 
         <View>
-          <Text className="mb-1 text-xs font-semibold text-slate-600">Transaction Reference</Text>
+          <Text className="mb-1 text-xs font-semibold text-slate-600">
+            SMS Transaction Reference ID
+          </Text>
           <TextInput
             className="min-h-[46px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900"
-            placeholder="e.g. FT26120ABC..."
+            placeholder="e.g. FT26120ABC or Telebirr TX ID"
             placeholderTextColor="#94A3B8"
             value={txRef}
             onChangeText={setTxRef}
@@ -271,10 +337,10 @@ export default function BillingScreen() {
 
         <Pressable
           onPress={pickReceiptImage}
-          className="min-h-[48px] flex-row items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50">
+          className="min-h-[46px] flex-row items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50">
           <ImagePlus size={18} color="#2563EB" />
           <Text className="text-xs font-semibold text-[#0F1E36]">
-            {receiptUri ? 'Change receipt screenshot' : 'Attach receipt screenshot'}
+            {receiptUri ? 'Change receipt screenshot' : 'Attach receipt screenshot (optional)'}
           </Text>
         </Pressable>
 
@@ -299,8 +365,17 @@ export default function BillingScreen() {
           {submitting ? (
             <ActivityIndicator color="#FFFFFF" />
           ) : (
-            <Text className="text-sm font-semibold text-white">Submit for review</Text>
+            <Text className="text-sm font-semibold text-white">Submit Payment for Review</Text>
           )}
+        </Pressable>
+
+        <Pressable
+          onPress={() => void Linking.openURL('https://t.me/temextech')}
+          className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50">
+          <MessageCircle size={15} color="#0088CC" />
+          <Text className="text-xs font-semibold text-[#0F1E36]">
+            Need help? Message Support on Telegram
+          </Text>
         </Pressable>
       </View>
 
@@ -339,7 +414,7 @@ export default function BillingScreen() {
           ))
         ) : (
           <Text className="text-xs text-slate-500">
-            Submitted receipts and review decisions will appear here.
+            Submitted references and approval decisions will appear here.
           </Text>
         )}
       </View>

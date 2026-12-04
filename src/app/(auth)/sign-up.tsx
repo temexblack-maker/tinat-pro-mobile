@@ -15,6 +15,8 @@ import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 export default function SignUpScreen() {
   const router = useRouter();
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -25,25 +27,52 @@ export default function SignUpScreen() {
       setMessage('Configure EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY in .env.');
       return;
     }
+    const cleanName = fullName.trim();
+    const cleanPhone = phone.replace(/\s+/g, '').trim();
+    if (cleanName.length < 2) {
+      setMessage('Please enter your Full Name.');
+      return;
+    }
+    if (!/^(09|07|\+?251[79])\d{8}$/.test(cleanPhone)) {
+      setMessage('Enter a valid Ethiopian phone number (e.g. 0911223344 or 0711223344).');
+      return;
+    }
     if (password.length < 8) {
       setMessage('Password must be at least 8 characters.');
       return;
     }
+
     setBusy(true);
     setMessage('');
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
+      options: {
+        data: {
+          full_name: cleanName,
+          phone: cleanPhone,
+        },
+      },
     });
-    setBusy(false);
 
     if (error) {
+      setBusy(false);
       setMessage(error.message);
       return;
     }
-    if (data.session) {
+
+    if (data.session?.user) {
+      await supabase
+        .from('profiles')
+        .update({
+          full_name: cleanName,
+          nickname: cleanName,
+        })
+        .eq('id', data.session.user.id);
+      setBusy(false);
       router.replace('/');
     } else {
+      setBusy(false);
       setMessage('Account created! Check your email to confirm, then sign in.');
     }
   }
@@ -60,6 +89,33 @@ export default function SignUpScreen() {
           </Text>
 
           <View className="mt-6 gap-4">
+            <View>
+              <Text className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Full Name
+              </Text>
+              <TextInput
+                className="min-h-[48px] rounded-xl border border-slate-200 bg-white px-4 text-base text-slate-900"
+                placeholder="Abebe Bikila"
+                placeholderTextColor="#94A3B8"
+                value={fullName}
+                onChangeText={setFullName}
+              />
+            </View>
+
+            <View>
+              <Text className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Phone Number (Telebirr / CBE)
+              </Text>
+              <TextInput
+                className="min-h-[48px] rounded-xl border border-slate-200 bg-white px-4 text-base text-slate-900"
+                placeholder="0911223344 or 0711223344"
+                placeholderTextColor="#94A3B8"
+                keyboardType="phone-pad"
+                value={phone}
+                onChangeText={setPhone}
+              />
+            </View>
+
             <View>
               <Text className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Email
