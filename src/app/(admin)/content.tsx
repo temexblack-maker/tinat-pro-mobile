@@ -1,13 +1,43 @@
-import { Plus, Trash2, Video } from 'lucide-react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import { FileUp, Plus, Trash2, Video } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
-import { GRADES, SUBJECTS } from '@/constants/curriculum';
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  formatGradeLabel,
+  formatSubjectLabel,
+  GRADES,
+  SUBJECTS,
+} from '@/constants/curriculum';
 import { extractYouTubeVideoId } from '@/lib/app-settings';
+import { uriToArrayBuffer } from '@/lib/edge-functions';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
-import type { GradeLevel, LearningContent, PracticeQuestion, VideoTutorial } from '@/types/database';
+import type {
+  GradeLevel,
+  LearningContent,
+  PracticeQuestion,
+  StudyMaterial,
+  StudyMaterialCategory,
+  VideoTutorial,
+} from '@/types/database';
 
-type ContentTab = 'lessons' | 'quizzes' | 'videos' | 'announcements';
+type ContentTab = 'lessons' | 'quizzes' | 'videos' | 'files' | 'announcements';
+
+const MATERIAL_CATEGORIES: StudyMaterialCategory[] = [
+  'Past Exam',
+  'Study Notes',
+  'Formula Sheet',
+  'Practice Worksheet',
+];
 
 export default function AdminContentScreen() {
   const { session } = useApp();
@@ -41,6 +71,15 @@ export default function AdminContentScreen() {
   const [youtubeInput, setYoutubeInput] = useState('');
   const [videoIsPro, setVideoIsPro] = useState(true);
 
+  // Files / Exams state
+  const [materials, setMaterials] = useState<StudyMaterial[]>([]);
+  const [fileCategory, setFileCategory] = useState<StudyMaterialCategory>('Past Exam');
+  const [fileTitle, setFileTitle] = useState('');
+  const [examYear, setExamYear] = useState('');
+  const [fileIsPro, setFileIsPro] = useState(false);
+  const [pickedFile, setPickedFile] = useState<DocumentPicker.DocumentPickerAsset | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+
   // Announcements state
   const [announcements, setAnnouncements] = useState<
     { id: string; title: string; body: string; created_at: string }[]
@@ -49,7 +88,7 @@ export default function AdminContentScreen() {
   const [annBody, setAnnBody] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [lRes, qRes, vRes, aRes] = await Promise.all([
+    const [lRes, qRes, vRes, mRes, aRes] = await Promise.all([
       supabase
         .from('learning_content')
         .select('*')
@@ -69,6 +108,12 @@ export default function AdminContentScreen() {
         .order('created_at', { ascending: false })
         .limit(40),
       supabase
+        .from('study_materials')
+        .select('*')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false })
+        .limit(40),
+      supabase
         .from('announcements')
         .select('id, title, body, created_at')
         .order('created_at', { ascending: false })
@@ -78,6 +123,16 @@ export default function AdminContentScreen() {
     if (lRes.data) setLessons(lRes.data as LearningContent[]);
     if (qRes.data) setQuestions(qRes.data as PracticeQuestion[]);
     if (vRes.data) setVideos(vRes.data as VideoTutorial[]);
+    if (mRes.data) {
+      setMaterials(mRes.data as StudyMaterial[]);
+    } else if (mRes.error) {
+      const fallback = await supabase
+        .from('study_materials')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(40);
+      if (fallback.data) setMaterials(fallback.data as StudyMaterial[]);
+    }
     if (aRes.data) setAnnouncements(aRes.data);
   }, []);
 
@@ -201,6 +256,122 @@ export default function AdminContentScreen() {
     await loadAll();
   }
 
+  async function handlePickStudyFile() {
+    const picked = await DocumentPicker.getDocumentAsync({
+      type: ['application/pdf', 'text/plain'],
+      copyToCacheDirectory: true,
+    });
+    if (!picked.canceled && picked.assets[0]) {
+      setPickedFile(picked.assets[0]);
+      setStatusMsg('');
+    }
+  }
+
+  async function executeFileUpload() {
+    if (!pickedFile || !fileTitle.trim()) return;
+    setFileBusy(true);
+    setStatusMsg('');
+    try {
+      const mimeType =
+        pickedFile.mimeType ??
+        (pickedFile.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'text/plain');
+      const safeName = pickedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const categorySlug = fileCategory.toLowerCase().replace(/\s+/g, '-');
+      const storagePath = `${grade}/${subject}/${categorySlug}/${Date.now()}_${safeName}`;
+      const buffer = await uriToArrayBuffer(pickedFile.uri);
+
+      const { error: uploadErr } = await supabase.storage
+        .from('study-materials')
+        .upload(storagePath, buffer, { contentType: mimeType, upsert: false });
+
+      if (uploadErr) throw new Error(uploadErr.message);
+
+      const trimmedYear = examYear.trim();
+      const parsedYear = trimmedYear ? Number.parseInt(trimmedYear, 10) : null;
+      const validYear =
+        parsedYear !== null && Number.isFinite(parsedYear) ? parsedYear : null;
+
+      const { error: insertErr } = await supabase.from('study_materials').insert({
+        grade,
+        subject,
+        category: fileCategory,
+        title: fileTitle.trim(),
+        exam_year: validYear,
+        storage_path: storagePath,
+        is_pro: fileIsPro,
+        created_by: session?.user?.id ?? null,
+      });
+
+      if (insertErr) throw new Error(insertErr.message);
+
+      setFileTitle('');
+      setExamYear('');
+      setPickedFile(null);
+      setStatusMsg(`Uploaded "${fileTitle.trim()}" to ${storagePath}.`);
+      await loadAll();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'File upload failed.');
+    } finally {
+      setFileBusy(false);
+    }
+  }
+
+  function handleConfirmFileUpload() {
+    if (!grade || !subject || !fileCategory) {
+      setStatusMsg('Grade, Subject, and Category are required.');
+      return;
+    }
+    if (!fileTitle.trim()) {
+      setStatusMsg('Material title is required.');
+      return;
+    }
+    if (!pickedFile) {
+      setStatusMsg('Pick a PDF or TXT file first.');
+      return;
+    }
+
+    const gradeLabel = formatGradeLabel(grade);
+    const subjectLabel = formatSubjectLabel(subject);
+    const yearLine = examYear.trim() ? `\nExam Year: ${examYear.trim()}` : '';
+    const tierLine = `\nAccess: ${fileIsPro ? 'PRO' : 'FREE'}`;
+
+    Alert.alert(
+      'Confirm Material Upload',
+      `Please verify before uploading:\n\nGrade: ${gradeLabel}\nSubject: ${subjectLabel}\nCategory: ${fileCategory}\nTitle: ${fileTitle.trim()}${yearLine}${tierLine}`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Upload',
+          onPress: () => {
+            void executeFileUpload();
+          },
+        },
+      ]
+    );
+  }
+
+  async function handleDeleteMaterial(item: StudyMaterial) {
+    const { error } = await supabase
+      .from('study_materials')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', item.id);
+
+    if (error) {
+      const { error: hardErr } = await supabase
+        .from('study_materials')
+        .delete()
+        .eq('id', item.id);
+      if (hardErr) {
+        setStatusMsg(hardErr.message);
+        return;
+      }
+    }
+
+    await supabase.storage.from('study-materials').remove([item.storage_path]).catch(() => {});
+    setStatusMsg('Study material deleted.');
+    await loadAll();
+  }
+
   async function handlePublishAnnouncement() {
     if (!annTitle.trim() || !annBody.trim()) {
       setStatusMsg('Title and body are required for an announcement.');
@@ -230,23 +401,30 @@ export default function AdminContentScreen() {
       keyboardShouldPersistTaps="handled">
       <Text className="text-2xl font-bold text-[#0F1E36]">Content &amp; Announcements</Text>
 
-      <View className="mt-4 flex-row rounded-xl bg-slate-200 p-1">
-        {(
-          [
-            ['lessons', 'Lessons'],
-            ['quizzes', 'Quizzes'],
-            ['videos', 'Videos'],
-            ['announcements', 'Notices'],
-          ] as [ContentTab, string][]
-        ).map(([key, label]) => (
-          <Pressable
-            key={key}
-            onPress={() => setTab(key)}
-            className={`flex-1 items-center rounded-lg py-2.5 ${tab === key ? 'bg-white' : ''}`}>
-            <Text className="text-xs font-semibold text-[#0F1E36]">{label}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        className="mt-4"
+        contentContainerStyle={{ paddingRight: 16 }}>
+        <View className="flex-row rounded-xl bg-slate-200 p-1 gap-1">
+          {(
+            [
+              ['lessons', 'Lessons'],
+              ['quizzes', 'Quizzes'],
+              ['videos', 'Videos'],
+              ['files', 'Files / Exams'],
+              ['announcements', 'Notices'],
+            ] as [ContentTab, string][]
+          ).map(([key, label]) => (
+            <Pressable
+              key={key}
+              onPress={() => setTab(key)}
+              className={`items-center rounded-lg px-3.5 py-2.5 ${tab === key ? 'bg-white' : ''}`}>
+              <Text className="text-xs font-semibold text-[#0F1E36]">{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </ScrollView>
 
       {statusMsg ? (
         <View className="mt-3 rounded-xl bg-blue-50 px-3.5 py-2.5">
@@ -293,6 +471,7 @@ export default function AdminContentScreen() {
         <View className="mt-4 gap-3">
           {/* Shared subject & grade selectors */}
           <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-2.5">
+            <Text className="text-[11px] font-bold uppercase text-slate-500">Subject</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View className="flex-row gap-2">
                 {SUBJECTS.map((s) => (
@@ -308,6 +487,7 @@ export default function AdminContentScreen() {
               </View>
             </ScrollView>
 
+            <Text className="mt-1 text-[11px] font-bold uppercase text-slate-500">Grade</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View className="flex-row gap-2">
                 {GRADES.map((g) => (
@@ -323,7 +503,82 @@ export default function AdminContentScreen() {
               </View>
             </ScrollView>
 
-            {tab === 'videos' ? (
+            {tab === 'files' ? (
+              <>
+                <Text className="mt-1 text-[11px] font-bold uppercase text-slate-500">
+                  Category
+                </Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {MATERIAL_CATEGORIES.map((cat) => (
+                    <Pressable
+                      key={cat}
+                      onPress={() => setFileCategory(cat)}
+                      className={`rounded-full px-3 py-1.5 ${
+                        fileCategory === cat ? 'bg-[#4F46E5]' : 'bg-slate-100'
+                      }`}>
+                      <Text
+                        className={`text-xs font-semibold ${
+                          fileCategory === cat ? 'text-white' : 'text-slate-700'
+                        }`}>
+                        {cat}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <TextInput
+                  className="mt-1 min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                  placeholder="Material title (e.g., 2015 E.C. Mathematics EUEE)"
+                  placeholderTextColor="#94A3B8"
+                  value={fileTitle}
+                  onChangeText={setFileTitle}
+                />
+
+                <TextInput
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                  placeholder="Exam Year (optional, e.g. 2016)"
+                  placeholderTextColor="#94A3B8"
+                  keyboardType="numeric"
+                  value={examYear}
+                  onChangeText={setExamYear}
+                />
+
+                <View className="flex-row items-center justify-between py-1">
+                  <View>
+                    <Text className="text-xs font-semibold text-[#0F1E36]">
+                      Access Tier: {fileIsPro ? 'PRO ONLY' : 'FREE (ALL STUDENTS)'}
+                    </Text>
+                    <Text className="text-[11px] text-slate-500">
+                      Toggle on to restrict download to Pro students
+                    </Text>
+                  </View>
+                  <Switch value={fileIsPro} onValueChange={setFileIsPro} />
+                </View>
+
+                <Pressable
+                  onPress={() => void handlePickStudyFile()}
+                  className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3">
+                  <FileUp size={16} color="#0F1E36" />
+                  <Text numberOfLines={1} className="text-xs font-semibold text-[#0F1E36]">
+                    {pickedFile ? pickedFile.name : 'Pick PDF or TXT File'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleConfirmFileUpload}
+                  disabled={fileBusy}
+                  className="min-h-[46px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] disabled:opacity-60">
+                  {fileBusy ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <FileUp size={16} color="#FFFFFF" />
+                      <Text className="text-xs font-bold text-white">Upload File / Exam</Text>
+                    </>
+                  )}
+                </Pressable>
+              </>
+            ) : tab === 'videos' ? (
               <>
                 <TextInput
                   className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
@@ -450,51 +705,74 @@ export default function AdminContentScreen() {
             )}
           </View>
 
-          {tab === 'videos'
-            ? videos.map((v) => (
+          {tab === 'files'
+            ? materials.map((m) => (
                 <View
-                  key={v.id}
+                  key={m.id}
                   className="flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4">
                   <View className="flex-1 pr-3">
                     <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
-                      {v.subject} · Grade {v.grade} · {v.is_pro ? 'PRO' : 'FREE'}
+                      {formatSubjectLabel(m.subject)} · {formatGradeLabel(m.grade)} · {m.category} ·{' '}
+                      {m.is_pro ? 'PRO' : 'FREE'}
                     </Text>
-                    <Text className="mt-0.5 text-sm font-bold text-[#0F1E36]">{v.title}</Text>
+                    <Text className="mt-0.5 text-sm font-bold text-[#0F1E36]">{m.title}</Text>
                     <Text className="mt-0.5 text-[11px] text-slate-500">
-                      ID: {v.youtube_video_id}
+                      {m.exam_year ? `Year: ${m.exam_year} · ` : ''}
+                      {m.storage_path}
                     </Text>
                   </View>
-                  <Pressable onPress={() => void handleDeleteVideo(v.id)} className="p-2">
+                  <Pressable onPress={() => void handleDeleteMaterial(m)} className="p-2">
                     <Trash2 size={18} color="#DC2626" />
                   </Pressable>
                 </View>
               ))
-            : tab === 'lessons'
-              ? lessons.map((item) => (
-                  <View key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <View className="flex-row items-center justify-between">
+            : tab === 'videos'
+              ? videos.map((v) => (
+                  <View
+                    key={v.id}
+                    className="flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4">
+                    <View className="flex-1 pr-3">
                       <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
-                        {item.subject} · Grade {item.grade}
+                        {v.subject} · {formatGradeLabel(v.grade)} · {v.is_pro ? 'PRO' : 'FREE'}
                       </Text>
-                      <Pressable
-                        onPress={() => void handleToggleLessonStatus(item)}
-                        className="rounded-full bg-slate-100 px-3 py-1">
-                        <Text className="text-[11px] font-bold uppercase text-[#0F1E36]">
-                          {item.review_status}
-                        </Text>
-                      </Pressable>
+                      <Text className="mt-0.5 text-sm font-bold text-[#0F1E36]">{v.title}</Text>
+                      <Text className="mt-0.5 text-[11px] text-slate-500">
+                        ID: {v.youtube_video_id}
+                      </Text>
                     </View>
-                    <Text className="mt-1 text-sm font-bold text-[#0F1E36]">{item.title}</Text>
+                    <Pressable onPress={() => void handleDeleteVideo(v.id)} className="p-2">
+                      <Trash2 size={18} color="#DC2626" />
+                    </Pressable>
                   </View>
                 ))
-              : questions.map((q) => (
-                  <View key={q.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
-                      {q.subject} · Grade {q.grade} · {q.topic}
-                    </Text>
-                    <Text className="mt-1 text-sm font-semibold text-[#0F1E36]">{q.question}</Text>
-                  </View>
-                ))}
+              : tab === 'lessons'
+                ? lessons.map((item) => (
+                    <View key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                      <View className="flex-row items-center justify-between">
+                        <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
+                          {item.subject} · {formatGradeLabel(item.grade)}
+                        </Text>
+                        <Pressable
+                          onPress={() => void handleToggleLessonStatus(item)}
+                          className="rounded-full bg-slate-100 px-3 py-1">
+                          <Text className="text-[11px] font-bold uppercase text-[#0F1E36]">
+                            {item.review_status}
+                          </Text>
+                        </Pressable>
+                      </View>
+                      <Text className="mt-1 text-sm font-bold text-[#0F1E36]">{item.title}</Text>
+                    </View>
+                  ))
+                : questions.map((q) => (
+                    <View key={q.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                      <Text className="text-[11px] font-bold uppercase text-[#2563EB]">
+                        {q.subject} · {formatGradeLabel(q.grade)} · {q.topic}
+                      </Text>
+                      <Text className="mt-1 text-sm font-semibold text-[#0F1E36]">
+                        {q.question}
+                      </Text>
+                    </View>
+                  ))}
         </View>
       )}
     </ScrollView>

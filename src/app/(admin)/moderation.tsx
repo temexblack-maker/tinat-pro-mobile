@@ -82,7 +82,25 @@ export default function AdminModerationScreen() {
   }
 
   async function updateUserTier(userId: string, nextTier: SubscriptionTier) {
-    await supabase.from('profiles').update({ tier: nextTier }).eq('id', userId);
+    const previousUsers = users;
+    setUsers((prev) =>
+      prev.map((u) => (u.id === userId ? { ...u, tier: nextTier } : u))
+    );
+    setStatusMsg(
+      `Updated user plan to ${nextTier === 'pro' ? 'PRO' : 'BASIC (FREE)'}.`
+    );
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({ tier: nextTier })
+      .eq('id', userId);
+
+    if (error) {
+      setUsers(previousUsers);
+      setStatusMsg(error.message);
+      return;
+    }
+
     await supabase.from('audit_logs').insert({
       actor_id: session?.user?.id ?? null,
       action: 'tier_updated',
@@ -90,10 +108,6 @@ export default function AdminModerationScreen() {
       entity_id: userId,
       metadata: { tier: nextTier },
     });
-    setStatusMsg(
-      `Updated user plan to ${nextTier === 'pro' ? 'PRO' : 'BASIC (FREE)'}.`
-    );
-    await loadData();
   }
 
   async function saveSettings() {

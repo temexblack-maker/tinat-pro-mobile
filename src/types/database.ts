@@ -195,3 +195,23 @@ export interface StudyInvite {
   status: 'pending' | 'accepted' | 'declined';
   created_at?: string;
 }
+
+export type StudyMaterialCategory =
+  | 'Past Exam'
+  | 'Study Notes'
+  | 'Formula Sheet'
+  | 'Practice Worksheet';
+
+export interface StudyMaterial {
+  id: string;
+  grade: GradeLevel;
+  subject: string;
+  category: StudyMaterialCategory | string;
+  title: string;
+  exam_year: number | null;
+  storage_path: string;
+  is_pro: boolean;
+  created_by?: string | null;
+  created_at?: string;
+  deleted_at?: string | null;
+}

@@ -1,3 +1,4 @@
+import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import {
   ArrowLeft,
@@ -243,6 +244,24 @@ export function ProfileSettingsView() {
           },
         },
       ]
+    );
+  }
+
+  async function handleOpenSupport() {
+    const supportUrl = 'https://t.me/temex28';
+    try {
+      const supported = await Linking.canOpenURL(supportUrl);
+      if (supported) {
+        await Linking.openURL(supportUrl);
+        return;
+      }
+    } catch {
+      // Fall back to clipboard if Telegram/browser cannot be launched
+    }
+    await Clipboard.setStringAsync('@temex28').catch(() => {});
+    Alert.alert(
+      'Help & Support',
+      'Telegram handle "@temex28" copied to clipboard. Message us anytime for help!'
     );
   }
 
@@ -611,7 +630,7 @@ export function ProfileSettingsView() {
         </SpringPressable>
 
         <SpringPressable
-          onPress={() => void Linking.openURL('https://t.me/temex28')}
+          onPress={() => void handleOpenSupport()}
           className="flex-row items-center gap-3 rounded-[18px] border border-slate-200 bg-white p-4"
           style={CARD_SHADOW}>
           <View className="h-10 w-10 items-center justify-center rounded-xl bg-blue-50">

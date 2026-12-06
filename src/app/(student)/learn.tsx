@@ -1,4 +1,7 @@
-import { useLocalSearchParams } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Directory, File, Paths } from 'expo-file-system';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Sharing from 'expo-sharing';
 import {
   ArrowLeft,
   BookmarkCheck,
@@ -6,12 +9,17 @@ import {
   BookOpen,
   ChevronRight,
   Clock,
+  Crown,
+  Download,
+  ExternalLink,
+  FileText,
   HelpCircle,
+  Lock,
   Search,
   Video,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, ScrollView, Text, TextInput, View } from 'react-native';
 import { PracticeTab } from '@/components/learn/PracticeTab';
 import { VideosTab } from '@/components/learn/VideosTab';
 import {
@@ -29,6 +37,7 @@ import {
   SUBJECTS,
 } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
+import { isProTier } from '@/lib/app-settings';
 import { saveContinueStudying } from '@/lib/continue-studying';
 import {
   getSubjectProgressMap,
@@ -37,9 +46,19 @@ import {
   type SubjectProgress,
   toggleMaterialDownloaded,
 } from '@/lib/student-repo';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
+import type { StudyMaterial } from '@/types/database';
 
 type LearnSegment = 'subjects' | 'videos' | 'practice' | 'offline';
+
+const OFFLINE_MATERIALS_KEY = '@tinat_offline_materials';
+
+interface OfflineMaterialEntry {
+  material: StudyMaterial;
+  localUri: string;
+  downloadedAt: string;
+}
 
 function estimateReadMinutes(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
@@ -54,8 +73,10 @@ export default function LearnScreen() {
     resumeIndex?: string;
     itemId?: string;
   }>();
-  const { session, profile, dataVersion } = useApp();
+  const router = useRouter();
+  const { session, profile, appSettings, isOnline, dataVersion } = useApp();
   const userId = session?.user?.id;
+  const proActive = isProTier(profile?.tier);
   const defaultGrade = normalizeGradeValue(profile?.grade) ?? 'exam_prep';
   const userPickedGradeRef = useRef(false);
 
@@ -64,6 +85,12 @@ export default function LearnScreen() {
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [materials, setMaterials] = useState<LocalMaterial[]>([]);
+  const [studyFiles, setStudyFiles] = useState<StudyMaterial[]>([]);
+  const [offlineFilesMap, setOfflineFilesMap] = useState<Record<string, OfflineMaterialEntry>>({});
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [fileError, setFileError] = useState('');
+  const [lockedFilePrompt, setLockedFilePrompt] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [progressMap, setProgressMap] = useState<Record<string, SubjectProgress>>({});
 
@@ -93,6 +120,94 @@ export default function LearnScreen() {
     if (params.itemId) setExpandedId(params.itemId);
   }, [params.tab, params.subject, params.grade, params.itemId]);
 
+  const loadOfflineFilesRegistry = useCallback(async (): Promise<
+    Record<string, OfflineMaterialEntry>
+  > => {
+    try {
+      const raw = await AsyncStorage.getItem(OFFLINE_MATERIALS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, OfflineMaterialEntry>;
+      const valid: Record<string, OfflineMaterialEntry> = {};
+      let pruned = false;
+      for (const [id, entry] of Object.entries(parsed)) {
+        try {
+          if (entry?.localUri && new File(entry.localUri).exists) {
+            valid[id] = entry;
+          } else {
+            pruned = true;
+          }
+        } catch {
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        await AsyncStorage.setItem(OFFLINE_MATERIALS_KEY, JSON.stringify(valid));
+      }
+      return valid;
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const loadStudyFiles = useCallback(async () => {
+    const offlineMap = await loadOfflineFilesRegistry();
+    setOfflineFilesMap(offlineMap);
+
+    const offlineMatching = Object.values(offlineMap)
+      .map((entry) => entry.material)
+      .filter(
+        (m) =>
+          m.grade === selectedGrade &&
+          (selectedSubject === 'all' || m.subject === selectedSubject)
+      );
+
+    if (!isOnline || !isSupabaseConfigured) {
+      setStudyFiles(offlineMatching);
+      return;
+    }
+
+    setFilesLoading(true);
+    try {
+      let q = supabase
+        .from('study_materials')
+        .select('*')
+        .eq('grade', selectedGrade)
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false });
+
+      if (selectedSubject !== 'all') {
+        q = q.eq('subject', selectedSubject);
+      }
+
+      let { data, error } = await q.limit(60);
+      if (error && error.message.toLowerCase().includes('deleted_at')) {
+        let fallbackQ = supabase
+          .from('study_materials')
+          .select('*')
+          .eq('grade', selectedGrade)
+          .order('created_at', { ascending: false });
+        if (selectedSubject !== 'all') {
+          fallbackQ = fallbackQ.eq('subject', selectedSubject);
+        }
+        const retry = await fallbackQ.limit(60);
+        data = retry.data;
+        error = retry.error;
+      }
+
+      const remoteList = (!error && data ? (data as StudyMaterial[]) : []);
+      const seen = new Set(remoteList.map((r) => r.id));
+      const merged = [...remoteList];
+      for (const off of offlineMatching) {
+        if (!seen.has(off.id)) {
+          merged.push(off);
+        }
+      }
+      setStudyFiles(merged);
+    } finally {
+      setFilesLoading(false);
+    }
+  }, [isOnline, loadOfflineFilesRegistry, selectedGrade, selectedSubject]);
+
   const loadMaterialsAndProgress = useCallback(async () => {
     const [rows, pMap] = await Promise.all([
       listMaterials({
@@ -108,7 +223,93 @@ export default function LearnScreen() {
 
   useEffect(() => {
     void loadMaterialsAndProgress();
-  }, [loadMaterialsAndProgress, dataVersion]);
+    void loadStudyFiles();
+  }, [loadMaterialsAndProgress, loadStudyFiles, dataVersion]);
+
+  async function openLocalStudyFile(localUri: string, item: StudyMaterial) {
+    const canShare = await Sharing.isAvailableAsync();
+    if (!canShare) {
+      setFileError('File sharing/viewing is not available on this device.');
+      return;
+    }
+    const isTxt = localUri.toLowerCase().endsWith('.txt');
+    await Sharing.shareAsync(localUri, {
+      mimeType: isTxt ? 'text/plain' : 'application/pdf',
+      dialogTitle: item.title,
+    });
+  }
+
+  async function handleDownloadOrOpenMaterial(item: StudyMaterial) {
+    setFileError('');
+    if (item.is_pro && !proActive) {
+      setLockedFilePrompt(true);
+      return;
+    }
+    setLockedFilePrompt(false);
+
+    const existing = offlineFilesMap[item.id];
+    if (existing?.localUri) {
+      try {
+        if (new File(existing.localUri).exists) {
+          await openLocalStudyFile(existing.localUri, item);
+          return;
+        }
+      } catch {
+        // Re-download if local check failed
+      }
+    }
+
+    if (!isOnline || !isSupabaseConfigured) {
+      setFileError('Connect to the internet once to download this file for offline use.');
+      return;
+    }
+
+    setDownloadingId(item.id);
+    try {
+      let downloadUrl = '';
+      const { data: signedData } = await supabase.storage
+        .from('study-materials')
+        .createSignedUrl(item.storage_path, 3600);
+
+      if (signedData?.signedUrl) {
+        downloadUrl = signedData.signedUrl;
+      } else {
+        const { data: pubData } = supabase.storage
+          .from('study-materials')
+          .getPublicUrl(item.storage_path);
+        downloadUrl = pubData.publicUrl;
+      }
+
+      if (!downloadUrl) {
+        throw new Error('Unable to resolve download URL for this file.');
+      }
+
+      const dir = new Directory(Paths.document, 'study_materials');
+      dir.create({ intermediates: true, idempotent: true });
+
+      const rawName = item.storage_path.split('/').pop() || `${item.id}.pdf`;
+      const safeFileName = `${item.id}_${rawName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const destination = new File(dir, safeFileName);
+      const downloaded = await File.downloadFileAsync(downloadUrl, destination, {
+        idempotent: true,
+      });
+
+      const entry: OfflineMaterialEntry = {
+        material: item,
+        localUri: downloaded.uri,
+        downloadedAt: new Date().toISOString(),
+      };
+      const nextMap = { ...offlineFilesMap, [item.id]: entry };
+      setOfflineFilesMap(nextMap);
+      await AsyncStorage.setItem(OFFLINE_MATERIALS_KEY, JSON.stringify(nextMap));
+
+      await openLocalStudyFile(downloaded.uri, item);
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : 'Unable to download study file.');
+    } finally {
+      setDownloadingId(null);
+    }
+  }
 
   const filteredSubjects = SUBJECTS.filter(
     (s) =>
@@ -332,6 +533,161 @@ export default function LearnScreen() {
         </View>
       ) : segment === 'offline' ? (
         <View className="mt-4 gap-3">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingRight: 24 }}>
+            <View className="flex-row gap-2">
+              <SpringPressable
+                onPress={() => setSelectedSubject('all')}
+                className={`rounded-full px-3.5 py-1.5 ${
+                  selectedSubject === 'all' ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
+                }`}>
+                <Text
+                  className={`font-jakarta-semibold text-xs ${
+                    selectedSubject === 'all' ? 'text-white' : 'text-slate-700'
+                  }`}>
+                  All Subjects
+                </Text>
+              </SpringPressable>
+              {SUBJECTS.map((s) => (
+                <SpringPressable
+                  key={s.id}
+                  onPress={() => setSelectedSubject(s.id)}
+                  className={`rounded-full px-3.5 py-1.5 ${
+                    selectedSubject === s.id ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
+                  }`}>
+                  <Text
+                    className={`font-jakarta-semibold text-xs ${
+                      selectedSubject === s.id ? 'text-white' : 'text-slate-700'
+                    }`}>
+                    {s.name}
+                  </Text>
+                </SpringPressable>
+              ))}
+            </View>
+          </ScrollView>
+
+          {lockedFilePrompt ? (
+            <View
+              className="rounded-[18px] border border-amber-300 bg-[#0F1E36] p-4"
+              style={CARD_SHADOW}>
+              <View className="flex-row items-center gap-2">
+                <Crown size={18} color="#D9A441" />
+                <Text className="flex-1 font-jakarta-bold text-sm text-[#D9A441]">
+                  Upgrade to Pro for {appSettings.proPriceEtb} ETB to download Pro files
+                </Text>
+              </View>
+              <Text className="mt-1 font-jakarta text-xs text-slate-200">
+                Unlock Pro past exams, formula sheets, and offline PDF downloads.
+              </Text>
+              <SpringPressable
+                onPress={() => router.push('/(student)/billing')}
+                className="mt-3 min-h-[42px] items-center justify-center rounded-xl bg-[#D9A441]">
+                <Text className="font-jakarta-bold text-xs text-[#0F1E36]">Upgrade to Pro</Text>
+              </SpringPressable>
+            </View>
+          ) : null}
+
+          {fileError ? (
+            <View className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
+              <Text className="font-jakarta-medium text-xs text-red-700">{fileError}</Text>
+            </View>
+          ) : null}
+
+          {filesLoading ? (
+            <SurfaceCard className="items-center p-5">
+              <ActivityIndicator color="#2563EB" />
+            </SurfaceCard>
+          ) : null}
+
+          {studyFiles.length > 0 ? (
+            studyFiles.map((fileItem, idx) => {
+              const subjMeta = getSubjectMeta(fileItem.subject);
+              const isSavedLocally = Boolean(offlineFilesMap[fileItem.id]?.localUri);
+              const isBusy = downloadingId === fileItem.id;
+              const isLocked = fileItem.is_pro && !proActive;
+              return (
+                <AnimatedSection key={fileItem.id} index={Math.min(idx, 6)}>
+                  <SurfaceCard className="p-4">
+                    <View className="flex-row items-start justify-between gap-3">
+                      <View className="flex-1">
+                        <View className="flex-row flex-wrap items-center gap-1.5">
+                          <View
+                            style={{ backgroundColor: subjMeta?.badgeBg ?? '#DBEAFE' }}
+                            className="rounded-full px-2.5 py-0.5">
+                            <Text
+                              style={{ color: subjMeta?.accent ?? '#2563EB' }}
+                              className="font-jakarta-bold text-[10px] uppercase">
+                              {formatSubjectLabel(fileItem.subject)} ·{' '}
+                              {formatGradeLabel(fileItem.grade)}
+                            </Text>
+                          </View>
+                          <View className="rounded-full bg-slate-100 px-2.5 py-0.5">
+                            <Text className="font-jakarta-semibold text-[10px] text-slate-600">
+                              {fileItem.category}
+                              {fileItem.exam_year ? ` · ${fileItem.exam_year}` : ''}
+                            </Text>
+                          </View>
+                          {fileItem.is_pro ? (
+                            <View className="rounded-full bg-amber-100 px-2 py-0.5">
+                              <Text className="font-jakarta-bold text-[10px] text-amber-800">
+                                PRO
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+
+                        <View className="mt-2 flex-row items-center gap-2">
+                          <FileText size={16} color={subjMeta?.accent ?? '#2563EB'} />
+                          <Text className="flex-1 font-jakarta-bold text-sm text-[#0F1E36]">
+                            {fileItem.title}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    <SpringPressable
+                      onPress={() => void handleDownloadOrOpenMaterial(fileItem)}
+                      disabled={isBusy}
+                      className={`mt-3 min-h-[42px] flex-row items-center justify-center gap-2 rounded-xl ${
+                        isLocked
+                          ? 'bg-amber-100'
+                          : isSavedLocally
+                            ? 'bg-emerald-600'
+                            : 'bg-[#2563EB]'
+                      }`}>
+                      {isBusy ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : isLocked ? (
+                        <>
+                          <Lock size={15} color="#92400E" />
+                          <Text className="font-jakarta-bold text-xs text-amber-900">
+                            Unlock with Pro
+                          </Text>
+                        </>
+                      ) : isSavedLocally ? (
+                        <>
+                          <ExternalLink size={15} color="#FFFFFF" />
+                          <Text className="font-jakarta-bold text-xs text-white">
+                            Open Offline
+                          </Text>
+                        </>
+                      ) : (
+                        <>
+                          <Download size={15} color="#FFFFFF" />
+                          <Text className="font-jakarta-bold text-xs text-white">
+                            Download / Open
+                          </Text>
+                        </>
+                      )}
+                    </SpringPressable>
+                  </SurfaceCard>
+                </AnimatedSection>
+              );
+            })
+          ) : null}
+
           {materials.length > 0 ? (
             materials.map((item, idx) => {
               const subjMeta = getSubjectMeta(item.subject);
@@ -385,16 +741,16 @@ export default function LearnScreen() {
                 </AnimatedSection>
               );
             })
-          ) : (
+          ) : studyFiles.length === 0 && !filesLoading ? (
             <SurfaceCard className="p-5">
               <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
                 Your pocket library is empty
               </Text>
               <Text className="mt-1 font-jakarta text-xs text-slate-500">
-                Open any subject lesson and tap &quot;Save offline&quot; to keep it ready without internet.
+                Download study PDFs above or open any subject lesson and tap &quot;Save offline&quot;.
               </Text>
             </SurfaceCard>
-          )}
+          ) : null}
         </View>
       ) : selectedSubject !== 'all' ? (
         <View className="mt-4 gap-3">
