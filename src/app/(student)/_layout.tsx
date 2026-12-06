@@ -1,7 +1,10 @@
 import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
 import { BookOpen, CalendarDays, LayoutDashboard, Sparkles, Timer } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { CARD_SHADOW, FontFamily } from '@/constants/theme';
 import { useApp } from '@/providers/AppProvider';
 
 export default function StudentLayout() {
@@ -16,6 +19,20 @@ export default function StudentLayout() {
     syncStatus,
     pendingSyncCount,
   } = useApp();
+
+  const [showSyncedPill, setShowSyncedPill] = useState(false);
+  const prevSyncStatus = useRef(syncStatus);
+
+  useEffect(() => {
+    if (prevSyncStatus.current === 'syncing' && syncStatus === 'idle' && isOnline) {
+      setShowSyncedPill(true);
+      const timer = setTimeout(() => setShowSyncedPill(false), 2000);
+      prevSyncStatus.current = syncStatus;
+      return () => clearTimeout(timer);
+    }
+    prevSyncStatus.current = syncStatus;
+    return undefined;
+  }, [syncStatus, isOnline]);
 
   if (!session) {
     return <Redirect href="/(auth)/sign-in" />;
@@ -34,10 +51,10 @@ export default function StudentLayout() {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-[#F7F8FC]" edges={['top']}>
+    <SafeAreaView className="flex-1 bg-[#F4F6FB]" edges={['top']}>
       {profile?.role === 'admin' && previewAsStudent ? (
         <View className="flex-row items-center justify-between bg-[#0F1E36] px-4 py-2">
-          <Text className="text-xs font-semibold text-[#D9A441]">
+          <Text className="font-jakarta-semibold text-xs text-[#D9A441]">
             Previewing Student Interface
           </Text>
           <Pressable
@@ -46,14 +63,14 @@ export default function StudentLayout() {
               router.replace('/(admin)/overview');
             }}
             className="rounded-lg bg-[#2563EB] px-3 py-1.5">
-            <Text className="text-xs font-semibold text-white">Back to Admin</Text>
+            <Text className="font-jakarta-semibold text-xs text-white">Back to Admin</Text>
           </Pressable>
         </View>
       ) : null}
 
       {!isOnline ? (
         <View className="bg-amber-100 px-4 py-1.5">
-          <Text className="text-center text-xs font-medium text-amber-900">
+          <Text className="text-center font-jakarta-medium text-xs text-amber-900">
             Offline mode
             {pendingSyncCount > 0
               ? ` · ${pendingSyncCount} queued for sync`
@@ -61,11 +78,27 @@ export default function StudentLayout() {
           </Text>
         </View>
       ) : syncStatus === 'syncing' ? (
-        <View className="bg-blue-50 px-4 py-1">
-          <Text className="text-center text-[11px] font-medium text-blue-700">
-            Syncing study data with Supabase...
-          </Text>
-        </View>
+        <Animated.View
+          entering={FadeIn.duration(180)}
+          exiting={FadeOut.duration(220)}
+          className="items-center py-1">
+          <View className="rounded-full bg-blue-50 px-3 py-0.5 border border-blue-100">
+            <Text className="font-jakarta-medium text-[11px] text-[#2563EB]">
+              Syncing study data...
+            </Text>
+          </View>
+        </Animated.View>
+      ) : showSyncedPill ? (
+        <Animated.View
+          entering={FadeIn.duration(180)}
+          exiting={FadeOut.duration(300)}
+          className="items-center py-1">
+          <View className="rounded-full bg-emerald-50 px-3 py-0.5 border border-emerald-200">
+            <Text className="font-jakarta-semibold text-[11px] text-emerald-700">
+              Synced ✓
+            </Text>
+          </View>
+        </Animated.View>
       ) : null}
 
       <Tabs
@@ -76,15 +109,16 @@ export default function StudentLayout() {
           tabBarStyle: onOnboardingRoute
             ? { display: 'none' }
             : {
-                height: 64,
-                paddingBottom: 8,
-                paddingTop: 6,
+                height: 66,
+                paddingBottom: 9,
+                paddingTop: 7,
                 backgroundColor: '#FFFFFF',
                 borderTopColor: '#E2E8F0',
+                ...CARD_SHADOW,
               },
           tabBarLabelStyle: {
+            fontFamily: FontFamily.semibold,
             fontSize: 11,
-            fontWeight: '600',
           },
         }}>
         <Tabs.Screen

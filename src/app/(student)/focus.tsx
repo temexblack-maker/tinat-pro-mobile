@@ -2,30 +2,50 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import {
   Check,
-  Lightbulb,
+  ChevronRight,
+  DoorOpen,
   Mic,
   Pause,
   Play,
+  PlusCircle,
   RotateCcw,
+  Send,
   Shield,
+  UserCheck,
   Users,
   VideoOff,
   WifiOff,
+  X,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   AppState,
-  Pressable,
   ScrollView,
   Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { SpringPressable } from '@/components/ui/AnimatedPrimitives';
-import { addisTodayKey, SUBJECTS } from '@/constants/curriculum';
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  FadeOut,
+  LinearTransition,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import {
+  AnimatedSection,
+  CircularProgressRing,
+  SpringPressable,
+  SurfaceCard,
+} from '@/components/ui/AnimatedPrimitives';
+import { formatGradeLabel, formatSubjectLabel, SUBJECTS } from '@/constants/curriculum';
+import { CARD_SHADOW } from '@/constants/theme';
 import { invokeEdgeFunction } from '@/lib/edge-functions';
 import { generateUuid } from '@/lib/offline-db';
 import {
@@ -37,13 +57,12 @@ import {
   resumePomodoroTimer,
   startPomodoroTimer,
 } from '@/lib/pomodoro-timer';
-import { createStudyTask, listFocusSessions, logFocusSession } from '@/lib/student-repo';
-import { supabase } from '@/lib/supabase';
+import { logFocusSession } from '@/lib/student-repo';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
-import type { FocusSession, LiveKitJoinPayload } from '@/types/database';
+import type { LiveKitJoinPayload, StudyAvailability, StudyInvite } from '@/types/database';
 
 const SHIELD_LEFT_KEY = 'tinat:focus_shield_left_at_v1';
-const PARKED_THOUGHTS_KEY = 'tinat:parked_thoughts_v1';
 
 const MODE_DEFAULT_SECONDS: Record<PomodoroMode, number> = {
   focus: 25 * 60,
@@ -52,52 +71,208 @@ const MODE_DEFAULT_SECONDS: Record<PomodoroMode, number> = {
 };
 
 const FOCUS_PRESETS_MIN = [25, 50, 90];
-const AMBIENT_SOUNDS = ['off', 'white_noise', 'rain', 'waves'];
+
+function isValidLiveRoom(room: { room_code?: string | null; title?: string | null }): boolean {
+  const code = (room.room_code ?? '').trim();
+  const title = (room.title ?? '').trim();
+  if (code.length < 4 || !title) return false;
+  if (/\b(test|testing|dummy|sample|placeholder)\b/i.test(title)) return false;
+  return true;
+}
 
 export default function FocusScreen() {
   const router = useRouter();
-  const { session, isOnline, dataVersion, notifyLocalChange } = useApp();
+  const { session, profile, isOnline, dataVersion, notifyLocalChange } = useApp();
   const userId = session?.user?.id;
 
   const [segment, setSegment] = useState<'pomodoro' | 'live'>('pomodoro');
   const [mode, setMode] = useState<PomodoroMode>('focus');
   const [selectedSeconds, setSelectedSeconds] = useState(MODE_DEFAULT_SECONDS.focus);
+  const [plannedTotalSeconds, setPlannedTotalSeconds] = useState(MODE_DEFAULT_SECONDS.focus);
   const [remaining, setRemaining] = useState(MODE_DEFAULT_SECONDS.focus);
   const [status, setStatus] = useState<'idle' | 'running' | 'paused'>('idle');
   const [subject, setSubject] = useState<string | null>(null);
-  const [ambient, setAmbient] = useState('off');
-  const [recentSessions, setRecentSessions] = useState<FocusSession[]>([]);
   const [strictShield, setStrictShield] = useState(true);
   const [shieldResetMsg, setShieldResetMsg] = useState('');
-  const [thoughtInput, setThoughtInput] = useState('');
-  const [parkedThoughts, setParkedThoughts] = useState<string[]>([]);
-  const [revealThoughts, setRevealThoughts] = useState(false);
+
+  // Live Study Room & Availability/Invite state
   const [roomCode, setRoomCode] = useState('');
   const [roomTitle, setRoomTitle] = useState('');
   const [liveBusy, setLiveBusy] = useState(false);
   const [liveError, setLiveError] = useState('');
+  const [inviteNotice, setInviteNotice] = useState('');
+  const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
+  const [openToStudy, setOpenToStudy] = useState(false);
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [availablePartners, setAvailablePartners] = useState<StudyAvailability[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<
+    (StudyInvite & { senderName?: string })[]
+  >([]);
   const [activeRooms, setActiveRooms] = useState<
     { id: string; room_code: string; title: string; subject: string }[]
   >([]);
 
-  const pulseScale = useRef(new Animated.Value(1)).current;
-  const pulseOpacity = useRef(new Animated.Value(0.35)).current;
+  const glowScale = useSharedValue(1);
+  const glowOpacity = useSharedValue(0);
 
-  const refreshHistory = useCallback(async () => {
-    if (!userId) return;
-    setRecentSessions(await listFocusSessions(userId, 5));
-  }, [userId]);
+  const glowStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: glowScale.value }],
+    opacity: glowOpacity.value,
+  }));
 
   const loadActiveRooms = useCallback(async () => {
-    if (!isOnline) return;
+    if (!isOnline || !isSupabaseConfigured) return;
+    const twoHoursAgoIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     const { data } = await supabase
       .from('study_rooms')
-      .select('id, room_code, title, subject')
+      .select('id, room_code, title, subject, created_at')
       .eq('is_active', true)
+      .gte('created_at', twoHoursAgoIso)
+      .order('created_at', { ascending: false })
+      .limit(15);
+
+    if (data) {
+      setActiveRooms(data.filter(isValidLiveRoom));
+    }
+  }, [isOnline]);
+
+  const loadStudyAvailabilityAndInvites = useCallback(async () => {
+    if (!userId || !isOnline || !isSupabaseConfigured) return;
+
+    const [{ data: myAvail }, { data: partners }] = await Promise.all([
+      supabase
+        .from('study_availability')
+        .select('user_id, full_name, grade, subject, is_available')
+        .eq('user_id', userId)
+        .maybeSingle(),
+      supabase
+        .from('study_availability')
+        .select('user_id, full_name, grade, subject, is_available')
+        .eq('is_available', true)
+        .limit(30),
+    ]);
+
+    const isAvail = Boolean(myAvail?.is_available);
+    setOpenToStudy(isAvail);
+    const partnerRows = (partners ?? []) as StudyAvailability[];
+    setAvailablePartners(partnerRows);
+
+    if (!isAvail) {
+      setPendingInvites([]);
+      return;
+    }
+
+    const { data: invites } = await supabase
+      .from('study_invites')
+      .select('id, sender_id, receiver_id, room_code, status, created_at')
+      .eq('receiver_id', userId)
+      .eq('status', 'pending')
       .order('created_at', { ascending: false })
       .limit(10);
-    if (data) setActiveRooms(data);
-  }, [isOnline]);
+
+    if (invites && invites.length > 0) {
+      const nameByUserId = new Map<string, string>();
+      for (const p of partnerRows) {
+        if (p.full_name) nameByUserId.set(p.user_id, p.full_name);
+      }
+
+      const missingIds = invites
+        .map((inv) => inv.sender_id as string)
+        .filter((sid) => !nameByUserId.has(sid));
+
+      if (missingIds.length > 0) {
+        const { data: senderProfiles } = await supabase
+          .from('profiles')
+          .select('id, full_name, nickname')
+          .in('id', missingIds);
+        for (const sp of senderProfiles ?? []) {
+          nameByUserId.set(
+            sp.id as string,
+            (sp.full_name as string | null) || (sp.nickname as string | null) || 'Study Partner'
+          );
+        }
+      }
+
+      setPendingInvites(
+        (invites as StudyInvite[]).map((inv) => ({
+          ...inv,
+          senderName: nameByUserId.get(inv.sender_id) ?? 'Study Partner',
+        }))
+      );
+    } else {
+      setPendingInvites([]);
+    }
+  }, [isOnline, userId]);
+
+  useEffect(() => {
+    if (segment !== 'live' || !userId || !isOnline || !isSupabaseConfigured) return;
+
+    void loadStudyAvailabilityAndInvites();
+    void loadActiveRooms();
+
+    const pollId = setInterval(() => {
+      void loadStudyAvailabilityAndInvites();
+      void loadActiveRooms();
+    }, 6000);
+
+    const channel = supabase
+      .channel(`study_invites_${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'study_invites',
+          filter: `receiver_id=eq.${userId}`,
+        },
+        () => {
+          void loadStudyAvailabilityAndInvites();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      clearInterval(pollId);
+      void supabase.removeChannel(channel);
+    };
+  }, [segment, userId, isOnline, loadStudyAvailabilityAndInvites, loadActiveRooms]);
+
+  async function handleToggleOpenToStudy(nextValue: boolean) {
+    if (!userId) return;
+    if (!isOnline || !isSupabaseConfigured) {
+      setLiveError('Connect to the internet to update your study availability.');
+      return;
+    }
+
+    setLiveError('');
+    setAvailabilityBusy(true);
+    setOpenToStudy(nextValue);
+
+    const displayName = profile?.full_name || profile?.nickname || 'Student';
+    try {
+      const { error } = await supabase.from('study_availability').upsert(
+        {
+          user_id: userId,
+          full_name: displayName,
+          grade: profile?.grade ?? null,
+          subject: subject ?? 'general',
+          is_available: nextValue,
+        },
+        { onConflict: 'user_id' }
+      );
+      if (error) {
+        setOpenToStudy(!nextValue);
+        setLiveError(error.message);
+        return;
+      }
+      if (!nextValue) {
+        setPendingInvites([]);
+      }
+      await loadStudyAvailabilityAndInvites();
+    } finally {
+      setAvailabilityBusy(false);
+    }
+  }
 
   async function enterLiveRoom(joinMode: 'create' | 'join', codeOverride?: string) {
     if (!isOnline) {
@@ -105,7 +280,7 @@ export default function FocusScreen() {
       return;
     }
     const code = (codeOverride ?? roomCode).trim().toUpperCase();
-    if (joinMode === 'join' && !code) {
+    if (joinMode === 'join' && code.length < 6) {
       setLiveError('Enter a 6-character Room Code or tap an open room below.');
       return;
     }
@@ -135,6 +310,86 @@ export default function FocusScreen() {
     }
   }
 
+  async function handleInvitePartner(partner: StudyAvailability) {
+    if (!userId || !isOnline || !isSupabaseConfigured) {
+      setLiveError('Connect to the internet to invite a study partner.');
+      return;
+    }
+
+    setLiveError('');
+    setInviteNotice('');
+    setInvitingUserId(partner.user_id);
+
+    try {
+      const existingCode = roomCode.trim().toUpperCase();
+      let targetRoomCode = existingCode.length === 6 ? existingCode : '';
+      let createdPayload: LiveKitJoinPayload | null = null;
+
+      if (!targetRoomCode) {
+        createdPayload = await invokeEdgeFunction<LiveKitJoinPayload>('livekit-token', {
+          mode: 'create',
+          title:
+            roomTitle.trim() ||
+            `${formatSubjectLabel(partner.subject ?? subject)} Study Session`,
+          subject: partner.subject ?? subject ?? 'general',
+        });
+        targetRoomCode = createdPayload.roomCode;
+      }
+
+      const { error: inviteErr } = await supabase.from('study_invites').insert({
+        sender_id: userId,
+        receiver_id: partner.user_id,
+        room_code: targetRoomCode,
+        status: 'pending',
+      });
+
+      if (inviteErr) {
+        throw new Error(inviteErr.message);
+      }
+
+      setInviteNotice(`Invite sent to ${partner.full_name || 'Student'} (Room ${targetRoomCode}).`);
+
+      if (createdPayload) {
+        router.push({
+          pathname: '/(student)/room',
+          params: {
+            token: createdPayload.token,
+            wsUrl: createdPayload.wsUrl,
+            roomCode: createdPayload.roomCode,
+            title: createdPayload.title,
+          },
+        });
+      }
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Unable to send study invite.');
+    } finally {
+      setInvitingUserId(null);
+    }
+  }
+
+  async function handleRespondInvite(
+    invite: StudyInvite & { senderName?: string },
+    decision: 'accepted' | 'declined'
+  ) {
+    if (!isOnline || !isSupabaseConfigured) return;
+
+    const { error } = await supabase
+      .from('study_invites')
+      .update({ status: decision })
+      .eq('id', invite.id);
+
+    if (error) {
+      setLiveError(error.message);
+      return;
+    }
+
+    setPendingInvites((prev) => prev.filter((item) => item.id !== invite.id));
+
+    if (decision === 'accepted') {
+      await enterLiveRoom('join', invite.room_code);
+    }
+  }
+
   const reconcileActiveTimer = useCallback(async () => {
     const saved = await loadActivePomodoro();
     if (!saved) {
@@ -144,7 +399,7 @@ export default function FocusScreen() {
 
     setMode(saved.mode);
     setSubject(saved.subject);
-    setAmbient(saved.ambientSound);
+    setPlannedTotalSeconds(Math.max(1, saved.plannedSeconds));
     const rem = getRemainingSeconds(saved);
     setRemaining(rem);
 
@@ -157,6 +412,7 @@ export default function FocusScreen() {
       await clearPomodoroTimer(saved.notificationId);
       setStatus('idle');
       setRemaining(MODE_DEFAULT_SECONDS[saved.mode]);
+      setPlannedTotalSeconds(MODE_DEFAULT_SECONDS[saved.mode]);
 
       if (userId) {
         await logFocusSession({
@@ -167,14 +423,13 @@ export default function FocusScreen() {
           actualSeconds: saved.plannedSeconds,
           subject: saved.subject,
           taskId: saved.taskId,
-          ambientSound: saved.ambientSound,
+          ambientSound: 'off',
           startedAtIso: new Date(saved.startedAtMs).toISOString(),
           endedAtIso: new Date(saved.endTimestampMs).toISOString(),
           completed: true,
         });
         await notifyLocalChange();
       }
-      setRevealThoughts(true);
       return;
     }
 
@@ -182,21 +437,9 @@ export default function FocusScreen() {
   }, [notifyLocalChange, userId]);
 
   useEffect(() => {
-    AsyncStorage.getItem(PARKED_THOUGHTS_KEY)
-      .then((raw) => {
-        if (raw) {
-          const parsed = JSON.parse(raw) as string[];
-          if (Array.isArray(parsed)) setParkedThoughts(parsed);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
     void reconcileActiveTimer();
-    void refreshHistory();
     void loadActiveRooms();
-  }, [reconcileActiveTimer, refreshHistory, loadActiveRooms, dataVersion]);
+  }, [reconcileActiveTimer, loadActiveRooms, dataVersion]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', async (nextState) => {
@@ -211,11 +454,17 @@ export default function FocusScreen() {
       if (leftRaw) {
         await AsyncStorage.removeItem(SHIELD_LEFT_KEY);
         const leftAt = Number.parseInt(leftRaw, 10);
-        if (strictShield && mode === 'focus' && Number.isFinite(leftAt) && Date.now() - leftAt > 10_000) {
+        if (
+          strictShield &&
+          mode === 'focus' &&
+          Number.isFinite(leftAt) &&
+          Date.now() - leftAt > 10_000
+        ) {
           const saved = await loadActivePomodoro();
           await clearPomodoroTimer(saved?.notificationId);
           setStatus('idle');
           setRemaining(selectedSeconds);
+          setPlannedTotalSeconds(selectedSeconds);
           setShieldResetMsg(
             'Welcome back! You left the app for over 10s during focus, so your timer gently reset for a fresh start.'
           );
@@ -230,52 +479,41 @@ export default function FocusScreen() {
 
   useEffect(() => {
     if (status !== 'running') {
-      pulseScale.setValue(1);
-      pulseOpacity.setValue(0.35);
+      glowScale.value = withTiming(1, { duration: 300 });
+      glowOpacity.value = withTiming(0, { duration: 300 });
       return;
     }
+
     const id = setInterval(() => {
       void reconcileActiveTimer();
     }, 1000);
 
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.parallel([
-          Animated.timing(pulseScale, {
-            toValue: 1.07,
-            duration: 1300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseOpacity, {
-            toValue: 0.75,
-            duration: 1300,
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.parallel([
-          Animated.timing(pulseScale, {
-            toValue: 1,
-            duration: 1300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseOpacity, {
-            toValue: 0.35,
-            duration: 1300,
-            useNativeDriver: true,
-          }),
-        ]),
-      ])
+    glowScale.value = withRepeat(
+      withSequence(
+        withTiming(1.09, { duration: 1500 }),
+        withTiming(1.0, { duration: 1500 })
+      ),
+      -1,
+      true
     );
-    loop.start();
+    glowOpacity.value = withRepeat(
+      withSequence(
+        withTiming(0.45, { duration: 1500 }),
+        withTiming(0.16, { duration: 1500 })
+      ),
+      -1,
+      true
+    );
 
     return () => {
       clearInterval(id);
-      loop.stop();
     };
-  }, [status, reconcileActiveTimer, pulseOpacity, pulseScale]);
+  }, [status, reconcileActiveTimer, glowOpacity, glowScale]);
 
   const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
   const secs = String(remaining % 60).padStart(2, '0');
+  const ringProgress =
+    plannedTotalSeconds > 0 ? Math.max(0, Math.min(1, remaining / plannedTotalSeconds)) : 1;
 
   async function handleStartOrResume() {
     setShieldResetMsg('');
@@ -284,15 +522,15 @@ export default function FocusScreen() {
       setStatus('running');
       return;
     }
-    setRevealThoughts(false);
     const duration = remaining > 0 ? remaining : selectedSeconds;
+    setPlannedTotalSeconds(duration);
     await startPomodoroTimer({
       sessionId: generateUuid(),
       mode,
       plannedSeconds: duration,
       subject,
       taskId: null,
-      ambientSound: ambient,
+      ambientSound: 'off',
     });
     setStatus('running');
   }
@@ -316,44 +554,14 @@ export default function FocusScreen() {
       actualSeconds: elapsed,
       subject: saved.subject,
       taskId: saved.taskId,
-      ambientSound: saved.ambientSound,
+      ambientSound: 'off',
       startedAtIso: new Date(saved.startedAtMs).toISOString(),
       endedAtIso: new Date().toISOString(),
       completed: true,
     });
     setStatus('idle');
     setRemaining(selectedSeconds);
-    setRevealThoughts(true);
-    await notifyLocalChange();
-  }
-
-  async function handleParkThought() {
-    const clean = thoughtInput.trim();
-    if (!clean) return;
-    const next = [...parkedThoughts, clean];
-    setParkedThoughts(next);
-    setThoughtInput('');
-    await AsyncStorage.setItem(PARKED_THOUGHTS_KEY, JSON.stringify(next));
-  }
-
-  async function handleClearThoughts() {
-    setParkedThoughts([]);
-    await AsyncStorage.removeItem(PARKED_THOUGHTS_KEY);
-  }
-
-  async function handleMoveThoughtToPlanner(thought: string, idx: number) {
-    if (!userId) return;
-    await createStudyTask({
-      userId,
-      title: thought,
-      subject,
-      scheduledDate: addisTodayKey(),
-      durationMinutes: 20,
-      source: 'manual',
-    });
-    const next = parkedThoughts.filter((_, i) => i !== idx);
-    setParkedThoughts(next);
-    await AsyncStorage.setItem(PARKED_THOUGHTS_KEY, JSON.stringify(next));
+    setPlannedTotalSeconds(selectedSeconds);
     await notifyLocalChange();
   }
 
@@ -363,350 +571,583 @@ export default function FocusScreen() {
     await AsyncStorage.removeItem(SHIELD_LEFT_KEY);
     setStatus('idle');
     setRemaining(selectedSeconds);
+    setPlannedTotalSeconds(selectedSeconds);
   }
 
   function switchMode(nextMode: PomodoroMode) {
     if (status !== 'idle') return;
     setMode(nextMode);
     setSelectedSeconds(MODE_DEFAULT_SECONDS[nextMode]);
+    setPlannedTotalSeconds(MODE_DEFAULT_SECONDS[nextMode]);
     setRemaining(MODE_DEFAULT_SECONDS[nextMode]);
   }
 
+  const trimmedRoomCode = roomCode.trim().toUpperCase();
+  const isJoinReady = trimmedRoomCode.length === 6 && !liveBusy;
+
   return (
     <ScrollView
-      className="flex-1 bg-[#F7F8FC]"
-      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 32 }}>
-      <Text className="pt-1 text-2xl font-bold text-[#0F1E36]">Focus &amp; Live Study</Text>
+      className="flex-1 bg-[#F4F6FB]"
+      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 36 }}>
+      <AnimatedSection index={0}>
+        <Text className="pt-1 font-jakarta-bold text-2xl text-[#0F1E36]">
+          Focus &amp; Live Study
+        </Text>
+        <Text className="mt-0.5 font-jakarta text-xs text-slate-500">
+          Deep focus timer with shield or collaborative study rooms.
+        </Text>
+      </AnimatedSection>
 
-      <View className="mt-4 flex-row rounded-xl bg-slate-200 p-1">
-        <Pressable
-          onPress={() => setSegment('pomodoro')}
-          className={`flex-1 items-center rounded-lg py-2.5 ${segment === 'pomodoro' ? 'bg-white' : ''}`}>
-          <Text className="text-sm font-semibold text-[#0F1E36]">Focus Timer</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => setSegment('live')}
-          className={`flex-1 items-center rounded-lg py-2.5 ${segment === 'live' ? 'bg-white' : ''}`}>
-          <Text className="text-sm font-semibold text-[#0F1E36]">Live Study Room</Text>
-        </Pressable>
-      </View>
+      <AnimatedSection index={1} className="mt-4">
+        <View className="flex-row rounded-2xl bg-slate-200/80 p-1">
+          <SpringPressable
+            containerClassName="flex-1"
+            onPress={() => setSegment('pomodoro')}
+            className={`items-center rounded-xl py-2.5 ${segment === 'pomodoro' ? 'bg-white' : ''}`}
+            style={segment === 'pomodoro' ? CARD_SHADOW : undefined}>
+            <Text
+              className={`font-jakarta-semibold text-sm ${
+                segment === 'pomodoro' ? 'text-[#0F1E36]' : 'text-slate-600'
+              }`}>
+              Focus Timer
+            </Text>
+          </SpringPressable>
+          <SpringPressable
+            containerClassName="flex-1"
+            onPress={() => setSegment('live')}
+            className={`items-center rounded-xl py-2.5 ${segment === 'live' ? 'bg-white' : ''}`}
+            style={segment === 'live' ? CARD_SHADOW : undefined}>
+            <Text
+              className={`font-jakarta-semibold text-sm ${
+                segment === 'live' ? 'text-[#0F1E36]' : 'text-slate-600'
+              }`}>
+              Live Study Room
+            </Text>
+          </SpringPressable>
+        </View>
+      </AnimatedSection>
 
       {segment === 'pomodoro' ? (
-        <View className="mt-4 gap-4">
-          <View className="items-center rounded-2xl border border-slate-200 bg-white p-5">
-            <View className="flex-row gap-2">
-              {(['focus', 'short_break', 'long_break'] as PomodoroMode[]).map((m) => (
-                <Pressable
-                  key={m}
-                  onPress={() => switchMode(m)}
-                  className={`rounded-full px-3.5 py-1.5 ${mode === m ? 'bg-[#0F1E36]' : 'bg-slate-100'}`}>
-                  <Text
-                    className={`text-xs font-semibold ${mode === m ? 'text-white' : 'text-slate-700'}`}>
-                    {m === 'focus' ? 'Focus' : m === 'short_break' ? 'Short break' : 'Long break'}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <View className="my-6 items-center justify-center">
-              <Animated.View
-                pointerEvents="none"
-                style={{
-                  transform: [{ scale: pulseScale }],
-                  opacity: status === 'running' ? pulseOpacity : 0,
-                }}
-                className="absolute h-44 w-44 rounded-full border-4 border-[#2563EB] bg-blue-50"
-              />
-              <View className="h-40 w-40 items-center justify-center rounded-full border border-slate-200 bg-white">
-                <Text className="text-5xl font-bold tracking-tight text-[#0F1E36]">
-                  {mins}:{secs}
-                </Text>
-              </View>
-            </View>
-
-            {mode === 'focus' && status === 'idle' ? (
-              <View className="mb-5 flex-row gap-2">
-                {FOCUS_PRESETS_MIN.map((m) => {
-                  const sec = m * 60;
-                  return (
-                    <Pressable
-                      key={m}
-                      onPress={() => {
-                        setSelectedSeconds(sec);
-                        setRemaining(sec);
-                      }}
-                      className={`rounded-lg px-3 py-1.5 ${selectedSeconds === sec ? 'bg-blue-100 border border-[#2563EB]' : 'bg-slate-100'}`}>
-                      <Text className="text-xs font-semibold text-[#0F1E36]">{m} min</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            <View className="w-full flex-row gap-2.5">
-              {status === 'running' ? (
-                <View className="flex-1">
+        <Animated.View
+          layout={LinearTransition.springify().damping(18)}
+          className="mt-4 gap-4">
+          {/* Timer + Strict Focus Shield */}
+          <AnimatedSection index={2}>
+            <SurfaceCard className="items-center p-5">
+              <View className="flex-row gap-2">
+                {(['focus', 'short_break', 'long_break'] as PomodoroMode[]).map((m) => (
                   <SpringPressable
+                    key={m}
+                    onPress={() => switchMode(m)}
+                    className={`rounded-full px-3.5 py-1.5 ${
+                      mode === m ? 'bg-[#0F1E36]' : 'bg-[#F4F6FB]'
+                    }`}>
+                    <Text
+                      className={`font-jakarta-semibold text-xs ${
+                        mode === m ? 'text-white' : 'text-slate-700'
+                      }`}>
+                      {m === 'focus' ? 'Focus' : m === 'short_break' ? 'Short break' : 'Long break'}
+                    </Text>
+                  </SpringPressable>
+                ))}
+              </View>
+
+              <View className="my-6 items-center justify-center">
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    glowStyle,
+                    {
+                      position: 'absolute',
+                      width: 222,
+                      height: 222,
+                      borderRadius: 111,
+                      backgroundColor: mode === 'focus' ? '#DBEAFE' : '#D1FAE5',
+                    },
+                  ]}
+                />
+                <CircularProgressRing
+                  size={204}
+                  strokeWidth={12}
+                  progress={ringProgress}
+                  color={mode === 'focus' ? '#2563EB' : '#059669'}
+                  gradientToColor={mode === 'focus' ? '#4F46E5' : '#0D9488'}
+                  trackColor="#E2E8F0"
+                  duration={900}>
+                  <View className="items-center">
+                    <Text className="font-jakarta-bold text-5xl tracking-tight text-[#0F1E36]">
+                      {mins}:{secs}
+                    </Text>
+                    <Text className="mt-1 font-jakarta-semibold text-[11px] uppercase tracking-wider text-slate-500">
+                      {status === 'running'
+                        ? subject
+                          ? formatSubjectLabel(subject)
+                          : 'Stay present'
+                        : status === 'paused'
+                          ? 'Paused'
+                          : mode === 'focus'
+                            ? 'Ready to focus'
+                            : 'Take a breather'}
+                    </Text>
+                  </View>
+                </CircularProgressRing>
+              </View>
+
+              {mode === 'focus' && status === 'idle' ? (
+                <View className="mb-5 flex-row gap-2">
+                  {FOCUS_PRESETS_MIN.map((m) => {
+                    const sec = m * 60;
+                    const active = selectedSeconds === sec;
+                    return (
+                      <SpringPressable
+                        key={m}
+                        onPress={() => {
+                          setSelectedSeconds(sec);
+                          setPlannedTotalSeconds(sec);
+                          setRemaining(sec);
+                        }}
+                        className={`rounded-xl px-3.5 py-1.5 ${
+                          active ? 'border border-[#2563EB] bg-blue-50' : 'bg-[#F4F6FB]'
+                        }`}>
+                        <Text
+                          className={`font-jakarta-semibold text-xs ${
+                            active ? 'text-[#2563EB]' : 'text-[#0F1E36]'
+                          }`}>
+                          {m} min
+                        </Text>
+                      </SpringPressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              <View className="w-full flex-row gap-2.5">
+                {status === 'running' ? (
+                  <SpringPressable
+                    containerClassName="flex-1"
                     onPress={handlePause}
                     className="min-h-[48px] flex-row items-center justify-center gap-2 rounded-xl bg-amber-500">
                     <Pause size={18} color="#FFFFFF" />
-                    <Text className="font-sans text-sm font-semibold text-white">Pause</Text>
+                    <Text className="font-jakarta-semibold text-sm text-white">Pause</Text>
                   </SpringPressable>
-                </View>
-              ) : (
-                <View className="flex-1">
+                ) : (
                   <SpringPressable
+                    containerClassName="flex-1"
                     onPress={handleStartOrResume}
                     className="min-h-[48px] flex-row items-center justify-center gap-2 rounded-xl bg-[#2563EB]">
                     <Play size={18} color="#FFFFFF" />
-                    <Text className="font-sans text-sm font-semibold text-white">
+                    <Text className="font-jakarta-semibold text-sm text-white">
                       {status === 'paused' ? 'Resume' : 'Start Session'}
                     </Text>
                   </SpringPressable>
-                </View>
-              )}
+                )}
 
-              {status !== 'idle' ? (
+                {status !== 'idle' ? (
+                  <SpringPressable
+                    onPress={handleCompleteNow}
+                    className="min-h-[48px] items-center justify-center rounded-xl bg-[#16A34A] px-3.5">
+                    <Check size={18} color="#FFFFFF" />
+                  </SpringPressable>
+                ) : null}
+
                 <SpringPressable
-                  onPress={handleCompleteNow}
-                  className="min-h-[48px] items-center justify-center rounded-xl bg-[#16A34A] px-3.5">
-                  <Check size={18} color="#FFFFFF" />
+                  onPress={handleReset}
+                  className="min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5">
+                  <RotateCcw size={18} color="#0F1E36" />
                 </SpringPressable>
-              ) : null}
-
-              <Pressable
-                onPress={handleReset}
-                className="min-h-[48px] items-center justify-center rounded-xl border border-slate-200 px-3.5">
-                <RotateCcw size={18} color="#0F1E36" />
-              </Pressable>
-            </View>
-
-            <View className="mt-3 w-full rounded-xl bg-slate-50 px-3 py-2.5 gap-1.5">
-              <View className="flex-row items-center justify-between">
-                <View className="flex-row items-center gap-1.5">
-                  <Shield size={14} color="#2563EB" />
-                  <Text className="text-xs font-semibold text-[#0F1E36]">
-                    Strict Focus Shield (10s limit)
-                  </Text>
-                </View>
-                <Switch value={strictShield} onValueChange={setStrictShield} />
               </View>
-              <View className="flex-row items-center gap-1.5">
-                <WifiOff size={12} color="#64748B" />
-                <Text className="flex-1 text-[11px] text-slate-500">
-                  Tip: Turn off mobile data or Wi-Fi for distraction-free offline study.
-                </Text>
-              </View>
-            </View>
 
-            {shieldResetMsg ? (
-              <View className="mt-3 w-full rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5">
-                <Text className="text-xs text-amber-900">{shieldResetMsg}</Text>
-              </View>
-            ) : null}
-          </View>
-
-          {/* Distraction Parking Lot */}
-          <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-2.5">
-            <View className="flex-row items-center gap-2">
-              <Lightbulb size={16} color="#D9A441" />
-              <Text className="text-sm font-bold text-[#0F1E36]">Distraction Parking Lot</Text>
-            </View>
-            <Text className="text-xs text-slate-500">
-              Park random thoughts so they don&apos;t interrupt your focus. Revealed when your session finishes.
-            </Text>
-
-            <View className="flex-row gap-2">
-              <TextInput
-                className="min-h-[42px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                placeholder="Park a distracting thought..."
-                placeholderTextColor="#94A3B8"
-                value={thoughtInput}
-                onChangeText={setThoughtInput}
-              />
-              <Pressable
-                onPress={() => void handleParkThought()}
-                className="min-h-[42px] items-center justify-center rounded-xl bg-[#0F1E36] px-4">
-                <Text className="text-xs font-semibold text-white">Park</Text>
-              </Pressable>
-            </View>
-
-            {parkedThoughts.length > 0 ? (
-              status !== 'idle' && !revealThoughts ? (
-                <Text className="text-xs font-medium text-[#2563EB]">
-                  {parkedThoughts.length} thought(s) safely parked — will reveal when session completes.
-                </Text>
-              ) : (
-                <View className="mt-1 gap-2">
-                  <View className="flex-row items-center justify-between">
-                    <Text className="text-xs font-bold text-[#0F1E36]">
-                      Parked thoughts ({parkedThoughts.length})
-                    </Text>
-                    <Pressable onPress={() => void handleClearThoughts()}>
-                      <Text className="text-xs font-semibold text-slate-500">Clear all</Text>
-                    </Pressable>
-                  </View>
-                  {parkedThoughts.map((t, idx) => (
-                    <View
-                      key={`${idx}-${t.slice(0, 8)}`}
-                      className="flex-row items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                      <Text className="flex-1 pr-2 text-xs text-slate-800">{t}</Text>
-                      <Pressable
-                        onPress={() => void handleMoveThoughtToPlanner(t, idx)}
-                        className="rounded-lg bg-blue-50 px-2.5 py-1">
-                        <Text className="text-[11px] font-semibold text-[#2563EB]">+ Planner</Text>
-                      </Pressable>
+              <View className="mt-3.5 w-full gap-2 rounded-2xl bg-[#F4F6FB] px-3.5 py-3">
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-1 flex-row items-start gap-2">
+                    <View className="mt-0.5">
+                      <Shield size={15} color="#2563EB" />
                     </View>
-                  ))}
+                    <View className="flex-1">
+                      <Text className="font-jakarta-semibold text-xs text-[#0F1E36]">
+                        Strict Focus Shield (10s limit)
+                      </Text>
+                      <Text className="mt-0.5 font-jakarta text-[11px] text-slate-500">
+                        Leaving the app for over 10s resets your session
+                      </Text>
+                    </View>
+                  </View>
+                  <Switch value={strictShield} onValueChange={setStrictShield} />
                 </View>
-              )
-            ) : null}
-          </View>
 
-          {/* Subject & ambient options */}
-          <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-3">
-            <Text className="text-xs font-semibold uppercase text-slate-500">Study Subject</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View className="flex-row gap-2">
-                <Pressable
-                  onPress={() => status === 'idle' && setSubject(null)}
-                  className={`rounded-full px-3 py-1.5 ${subject === null ? 'bg-[#0F1E36]' : 'bg-slate-100'}`}>
-                  <Text className={`text-xs font-medium ${subject === null ? 'text-white' : 'text-slate-700'}`}>
-                    General
+                <View className="flex-row items-center gap-1.5 border-t border-slate-200/70 pt-2">
+                  <WifiOff size={12} color="#64748B" />
+                  <Text className="flex-1 font-jakarta text-[11px] text-slate-500">
+                    Tip: Turn off mobile data or Wi-Fi for distraction-free offline study.
                   </Text>
-                </Pressable>
-                {SUBJECTS.map((s) => (
-                  <Pressable
-                    key={s.id}
-                    onPress={() => status === 'idle' && setSubject(s.id)}
-                    className={`rounded-full px-3 py-1.5 ${subject === s.id ? 'bg-[#2563EB]' : 'bg-slate-100'}`}>
-                    <Text className={`text-xs font-medium ${subject === s.id ? 'text-white' : 'text-slate-700'}`}>
-                      {s.name}
-                    </Text>
-                  </Pressable>
-                ))}
+                </View>
               </View>
-            </ScrollView>
 
-            <Text className="text-xs font-semibold uppercase text-slate-500">Ambient Sound</Text>
-            <View className="flex-row flex-wrap gap-2">
-              {AMBIENT_SOUNDS.map((sound) => (
-                <Pressable
-                  key={sound}
-                  onPress={() => setAmbient(sound)}
-                  className={`rounded-lg px-3 py-1.5 ${ambient === sound ? 'bg-[#0F1E36]' : 'bg-slate-100'}`}>
-                  <Text
-                    className={`text-xs font-medium capitalize ${ambient === sound ? 'text-white' : 'text-slate-700'}`}>
-                    {sound.replace('_', ' ')}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-
-          {/* Recent logged sessions */}
-          {recentSessions.length > 0 ? (
-            <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-2">
-              <Text className="text-sm font-bold text-[#0F1E36]">Recent sessions</Text>
-              {recentSessions.map((item) => (
-                <View
-                  key={item.id}
-                  className="flex-row items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                  <Text className="text-xs font-medium capitalize text-[#0F1E36]">
-                    {item.mode.replace('_', ' ')}
-                    {item.subject ? ` · ${item.subject}` : ''}
-                  </Text>
-                  <Text className="text-xs font-bold text-[#2563EB]">
-                    {Math.max(1, Math.round(item.actual_seconds / 60))}m
-                  </Text>
+              {shieldResetMsg ? (
+                <View className="mt-3 w-full rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5">
+                  <Text className="font-jakarta text-xs text-amber-900">{shieldResetMsg}</Text>
                 </View>
+              ) : null}
+            </SurfaceCard>
+          </AnimatedSection>
+
+          {/* Study Subject selector */}
+          {status !== 'running' ? (
+            <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(180)}>
+              <SurfaceCard className="gap-3 p-4">
+                <Text className="font-jakarta-semibold text-xs uppercase tracking-wider text-slate-500">
+                  Study Subject
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ paddingRight: 16 }}>
+                  <View className="flex-row gap-2">
+                    <SpringPressable
+                      onPress={() => status === 'idle' && setSubject(null)}
+                      className={`rounded-full px-3.5 py-1.5 ${
+                        subject === null ? 'bg-[#0F1E36]' : 'bg-[#F4F6FB]'
+                      }`}>
+                      <Text
+                        className={`font-jakarta-medium text-xs ${
+                          subject === null ? 'text-white' : 'text-slate-700'
+                        }`}>
+                        General
+                      </Text>
+                    </SpringPressable>
+                    {SUBJECTS.map((s) => (
+                      <SpringPressable
+                        key={s.id}
+                        onPress={() => status === 'idle' && setSubject(s.id)}
+                        className={`rounded-full px-3.5 py-1.5 ${
+                          subject === s.id ? 'bg-[#2563EB]' : 'bg-[#F4F6FB]'
+                        }`}>
+                        <Text
+                          className={`font-jakarta-medium text-xs ${
+                            subject === s.id ? 'text-white' : 'text-slate-700'
+                          }`}>
+                          {s.name}
+                        </Text>
+                      </SpringPressable>
+                    ))}
+                  </View>
+                </ScrollView>
+              </SurfaceCard>
+            </Animated.View>
+          ) : null}
+        </Animated.View>
+      ) : (
+        <View className="mt-4 gap-4">
+          {/* Open to Study Toggle Card */}
+          <AnimatedSection index={2}>
+            <SurfaceCard
+              className={`p-4 ${
+                openToStudy ? 'border-emerald-300 bg-emerald-50/40' : 'border-slate-200 bg-white'
+              }`}>
+              <View className="flex-row items-center justify-between gap-3">
+                <View className="flex-1 flex-row items-center gap-3">
+                  <View
+                    className={`h-10 w-10 items-center justify-center rounded-xl ${
+                      openToStudy ? 'bg-emerald-100' : 'bg-slate-100'
+                    }`}>
+                    <UserCheck size={20} color={openToStudy ? '#16A34A' : '#64748B'} />
+                  </View>
+                  <View className="flex-1">
+                    <View className="flex-row items-center gap-2">
+                      <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
+                        Open to Study
+                      </Text>
+                      <View
+                        className={`rounded-full px-2 py-0.5 ${
+                          openToStudy ? 'bg-emerald-600' : 'bg-slate-200'
+                        }`}>
+                        <Text
+                          className={`font-jakarta-bold text-[10px] ${
+                            openToStudy ? 'text-white' : 'text-slate-600'
+                          }`}>
+                          {openToStudy ? 'Online' : 'Solo Mode'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text className="mt-0.5 font-jakarta text-xs text-slate-500">
+                      {openToStudy
+                        ? 'Visible to other students and open to study room invites.'
+                        : 'Solo Mode — hidden from study partners and invites.'}
+                    </Text>
+                  </View>
+                </View>
+                <Switch
+                  value={openToStudy}
+                  disabled={availabilityBusy}
+                  trackColor={{ false: '#CBD5E1', true: '#16A34A' }}
+                  thumbColor="#FFFFFF"
+                  onValueChange={(val) => void handleToggleOpenToStudy(val)}
+                />
+              </View>
+            </SurfaceCard>
+          </AnimatedSection>
+
+          {/* Incoming Invite Banner */}
+          {openToStudy && pendingInvites.length > 0 ? (
+            <View className="gap-2.5">
+              {pendingInvites.map((invite) => (
+                <Animated.View
+                  key={invite.id}
+                  entering={FadeInDown.duration(220).springify()}
+                  className="rounded-[18px] border-2 border-emerald-400 bg-emerald-50 p-4"
+                  style={CARD_SHADOW}>
+                  <View className="flex-row items-center justify-between gap-2">
+                    <View className="flex-1">
+                      <Text className="font-jakarta-bold text-xs uppercase tracking-wider text-emerald-700">
+                        Study Room Invite
+                      </Text>
+                      <Text className="mt-0.5 font-jakarta-bold text-sm text-[#0F1E36]">
+                        {invite.senderName} invited you to Room {invite.room_code}
+                      </Text>
+                    </View>
+                  </View>
+                  <View className="mt-3 flex-row gap-2.5">
+                    <SpringPressable
+                      containerClassName="flex-1"
+                      onPress={() => void handleRespondInvite(invite, 'accepted')}
+                      className="min-h-[42px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#16A34A]">
+                      <Check size={16} color="#FFFFFF" />
+                      <Text className="font-jakarta-bold text-xs text-white">Accept</Text>
+                    </SpringPressable>
+                    <SpringPressable
+                      containerClassName="flex-1"
+                      onPress={() => void handleRespondInvite(invite, 'declined')}
+                      className="min-h-[42px] flex-row items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white">
+                      <X size={16} color="#475569" />
+                      <Text className="font-jakarta-semibold text-xs text-slate-700">Decline</Text>
+                    </SpringPressable>
+                  </View>
+                </Animated.View>
               ))}
             </View>
           ) : null}
-        </View>
-      ) : (
-        <View className="mt-4 gap-4">
-          <View className="rounded-2xl border border-slate-200 bg-white p-5">
-            <View className="flex-row items-center gap-2">
-              <Users size={20} color="#2563EB" />
-              <Text className="text-base font-bold text-[#0F1E36]">Study together, by choice</Text>
+
+          {liveError ? (
+            <View className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
+              <Text className="font-jakarta-medium text-xs text-red-700">{liveError}</Text>
             </View>
-            <Text className="mt-1.5 text-xs leading-5 text-slate-500">
-              Rooms join with Microphone ON and Camera OFF by default so weak connections stay connected. Toggle video ON anytime inside the room.
-            </Text>
+          ) : null}
 
-            <View className="mt-3 flex-row gap-2">
-              <View className="flex-row items-center gap-1 rounded-full bg-green-50 px-3 py-1">
-                <Mic size={13} color="#16A34A" />
-                <Text className="text-xs font-medium text-green-700">Audio active</Text>
-              </View>
-              <View className="flex-row items-center gap-1 rounded-full bg-slate-100 px-3 py-1">
-                <VideoOff size={13} color="#475569" />
-                <Text className="text-xs font-medium text-slate-600">Camera off by default</Text>
-              </View>
+          {inviteNotice ? (
+            <View className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+              <Text className="font-jakarta-medium text-xs text-emerald-800">{inviteNotice}</Text>
             </View>
+          ) : null}
 
-            <TextInput
-              className="mt-4 min-h-[46px] rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm text-slate-900"
-              placeholder="Room topic (for creating a new room)"
-              placeholderTextColor="#94A3B8"
-              value={roomTitle}
-              onChangeText={setRoomTitle}
-            />
+          {/* Available Study Partners (visible when Open to Study is ON) */}
+          {openToStudy ? (
+            <AnimatedSection index={3}>
+              <SurfaceCard className="gap-3 p-4">
+                <View className="flex-row items-center justify-between">
+                  <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
+                    Available Study Partners ({availablePartners.length})
+                  </Text>
+                  <View className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                </View>
 
-            <TextInput
-              className="mt-2.5 min-h-[46px] rounded-xl border border-slate-200 bg-slate-50 px-4 text-base uppercase text-slate-900"
-              placeholder="Enter 6-character Room Code to join"
-              placeholderTextColor="#94A3B8"
-              autoCapitalize="characters"
-              value={roomCode}
-              onChangeText={setRoomCode}
-            />
+                {availablePartners.length > 0 ? (
+                  <View className="gap-2">
+                    {availablePartners.map((partner) => {
+                      const isMe = partner.user_id === userId;
+                      const isBusy = invitingUserId === partner.user_id;
+                      return (
+                        <View
+                          key={partner.user_id}
+                          className="flex-row items-center justify-between rounded-xl border border-slate-100 bg-[#F4F6FB] p-3">
+                          <View className="flex-1 pr-2">
+                            <Text
+                              style={{ textTransform: 'capitalize' }}
+                              className="font-jakarta-bold text-sm text-[#0F1E36]">
+                              {partner.full_name || 'Student'}
+                              {isMe ? ' (You)' : ''}
+                            </Text>
+                            <Text className="mt-0.5 font-jakarta text-xs text-slate-500">
+                              {partner.grade ? formatGradeLabel(partner.grade) : 'Student'} ·{' '}
+                              {formatSubjectLabel(partner.subject)}
+                            </Text>
+                          </View>
 
-            {liveError ? (
-              <View className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2">
-                <Text className="text-xs text-red-700">{liveError}</Text>
+                          {isMe ? (
+                            <View className="rounded-full bg-emerald-100 px-3 py-1">
+                              <Text className="font-jakarta-bold text-[11px] text-emerald-800">
+                                Available
+                              </Text>
+                            </View>
+                          ) : (
+                            <SpringPressable
+                              onPress={() => void handleInvitePartner(partner)}
+                              disabled={Boolean(invitingUserId)}
+                              className="flex-row items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 py-2">
+                              {isBusy ? (
+                                <ActivityIndicator size="small" color="#FFFFFF" />
+                              ) : (
+                                <>
+                                  <Send size={13} color="#FFFFFF" />
+                                  <Text className="font-jakarta-bold text-xs text-white">
+                                    Invite
+                                  </Text>
+                                </>
+                              )}
+                            </SpringPressable>
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : (
+                  <Text className="font-jakarta text-xs text-slate-500">
+                    No other students are open to study right now. Share a room code below!
+                  </Text>
+                )}
+              </SurfaceCard>
+            </AnimatedSection>
+          ) : null}
+
+          {/* Audio/Camera defaults info banner */}
+          <AnimatedSection index={4}>
+            <SurfaceCard className="p-4">
+              <View className="flex-row items-center gap-2">
+                <View className="h-9 w-9 items-center justify-center rounded-xl bg-blue-50">
+                  <Users size={18} color="#2563EB" />
+                </View>
+                <View className="flex-1">
+                  <Text className="font-jakarta-bold text-base text-[#0F1E36]">
+                    Study together, by choice
+                  </Text>
+                  <Text className="font-jakarta text-xs text-slate-500">
+                    Low-bandwidth friendly audio rooms with optional video.
+                  </Text>
+                </View>
               </View>
-            ) : null}
 
-            <View className="mt-4 flex-row gap-3">
-              <Pressable
+              <View className="mt-3 flex-row gap-2">
+                <View className="flex-row items-center gap-1 rounded-full bg-emerald-50 px-3 py-1">
+                  <Mic size={13} color="#16A34A" />
+                  <Text className="font-jakarta-medium text-xs text-emerald-700">
+                    Audio active
+                  </Text>
+                </View>
+                <View className="flex-row items-center gap-1 rounded-full bg-[#F4F6FB] px-3 py-1">
+                  <VideoOff size={13} color="#475569" />
+                  <Text className="font-jakarta-medium text-xs text-slate-600">
+                    Camera off by default
+                  </Text>
+                </View>
+              </View>
+            </SurfaceCard>
+          </AnimatedSection>
+
+          {/* Card 1: Join with a Room Code */}
+          <AnimatedSection index={5}>
+            <SurfaceCard className="p-4">
+              <View className="flex-row items-center gap-2">
+                <View className="h-8 w-8 items-center justify-center rounded-lg bg-blue-50">
+                  <DoorOpen size={17} color="#2563EB" />
+                </View>
+                <Text className="font-jakarta-bold text-base text-[#0F1E36]">
+                  Join with a Room Code
+                </Text>
+              </View>
+              <Text className="mt-1 font-jakarta text-xs text-slate-500">
+                Enter the 6-character code shared by a classmate or study group.
+              </Text>
+
+              <TextInput
+                className="mt-3 min-h-[48px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-4 font-jakarta-bold text-base tracking-widest uppercase text-slate-900"
+                placeholder="e.g. A7K9P2"
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="characters"
+                maxLength={6}
+                value={roomCode}
+                onChangeText={setRoomCode}
+              />
+
+              <SpringPressable
                 onPress={() => void enterLiveRoom('join')}
-                disabled={liveBusy}
-                className="flex-1 min-h-[48px] items-center justify-center rounded-xl bg-[#2563EB]">
+                disabled={!isJoinReady}
+                className={`mt-3 min-h-[48px] items-center justify-center rounded-xl ${
+                  isJoinReady ? 'bg-[#2563EB]' : 'bg-slate-200'
+                }`}>
                 {liveBusy ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text className="text-sm font-semibold text-white">Join Room</Text>
+                  <Text
+                    className={`font-jakarta-semibold text-sm ${
+                      isJoinReady ? 'text-white' : 'text-slate-500'
+                    }`}>
+                    Join Room
+                  </Text>
                 )}
-              </Pressable>
-              <Pressable
+              </SpringPressable>
+            </SurfaceCard>
+          </AnimatedSection>
+
+          {/* Card 2: Start a New Study Room */}
+          <AnimatedSection index={6}>
+            <SurfaceCard className="p-4">
+              <View className="flex-row items-center gap-2">
+                <View className="h-8 w-8 items-center justify-center rounded-lg bg-indigo-50">
+                  <PlusCircle size={17} color="#4F46E5" />
+                </View>
+                <Text className="font-jakarta-bold text-base text-[#0F1E36]">
+                  Start a New Study Room
+                </Text>
+              </View>
+              <Text className="mt-1 font-jakarta text-xs text-slate-500">
+                Set a study topic and get an instant room code to share.
+              </Text>
+
+              <TextInput
+                className="mt-3 min-h-[48px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-4 font-jakarta text-sm text-slate-900"
+                placeholder="Room topic (e.g., Grade 12 Physics Revision)"
+                placeholderTextColor="#94A3B8"
+                value={roomTitle}
+                onChangeText={setRoomTitle}
+              />
+
+              <SpringPressable
                 onPress={() => void enterLiveRoom('create')}
                 disabled={liveBusy}
-                className="flex-1 min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white">
-                <Text className="text-sm font-semibold text-[#0F1E36]">Create Room</Text>
-              </Pressable>
-            </View>
-          </View>
+                className="mt-3 min-h-[48px] items-center justify-center rounded-xl bg-[#0F1E36]">
+                {liveBusy ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text className="font-jakarta-semibold text-sm text-white">Create Room</Text>
+                )}
+              </SpringPressable>
+            </SurfaceCard>
+          </AnimatedSection>
 
           {activeRooms.length > 0 ? (
-            <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-2.5">
-              <Text className="text-sm font-bold text-[#0F1E36]">Active Study Rooms</Text>
-              {activeRooms.map((r) => (
-                <Pressable
-                  key={r.id}
-                  onPress={() => void enterLiveRoom('join', r.room_code)}
-                  className="flex-row items-center justify-between rounded-xl border border-slate-100 bg-slate-50 p-3">
-                  <View className="flex-1 pr-2">
-                    <Text className="text-sm font-semibold text-[#0F1E36]">{r.title}</Text>
-                    <Text className="text-xs text-slate-500">
-                      {r.subject} · Code: {r.room_code}
-                    </Text>
-                  </View>
-                  <Text className="text-xs font-bold text-[#2563EB]">Join →</Text>
-                </Pressable>
-              ))}
-            </View>
+            <AnimatedSection index={7}>
+              <SurfaceCard className="gap-2.5 p-4">
+                <Text className="font-jakarta-bold text-sm text-[#0F1E36]">Active Study Rooms</Text>
+                {activeRooms.map((r) => (
+                  <SpringPressable
+                    key={r.id}
+                    onPress={() => void enterLiveRoom('join', r.room_code)}
+                    className="flex-row items-center justify-between rounded-xl border border-slate-100 bg-[#F4F6FB] p-3">
+                    <View className="flex-1 pr-2">
+                      <Text className="font-jakarta-semibold text-sm text-[#0F1E36]">
+                        {r.title}
+                      </Text>
+                      <Text className="font-jakarta text-xs text-slate-500">
+                        {formatSubjectLabel(r.subject)} · Code: {r.room_code}
+                      </Text>
+                    </View>
+                    <View className="flex-row items-center gap-1">
+                      <Text className="font-jakarta-bold text-xs text-[#2563EB]">Join</Text>
+                      <ChevronRight size={15} color="#2563EB" />
+                    </View>
+                  </SpringPressable>
+                ))}
+              </SurfaceCard>
+            </AnimatedSection>
           ) : null}
         </View>
       )}

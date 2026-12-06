@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { getOfflineDb, getPendingOutboxCount } from '@/lib/offline-db';
+import { cleanupDuplicateSuggestedTasks } from '@/lib/student-repo';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import type {
   Flashcard,
@@ -450,6 +451,9 @@ export async function syncAll(userId: string): Promise<SyncResult> {
 
     const { pushed, failed } = await pushOutbox(db);
     const userPulled = await pullUserTables(db, userId).catch(() => 0);
+    if (userPulled > 0) {
+      await cleanupDuplicateSuggestedTasks(userId).catch(() => 0);
+    }
     const publicPulled = await pullPublicCurriculum(db).catch(() => 0);
     const pendingCount = await getPendingOutboxCount();
 

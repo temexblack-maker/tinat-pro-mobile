@@ -1,4 +1,4 @@
-import { addisTodayKey } from '@/constants/curriculum';
+import { addisTodayKey, normalizeTaskDedupeKey } from '@/constants/curriculum';
 import { enqueueSyncMutation, generateUuid, getOfflineDb } from '@/lib/offline-db';
 import { syncDailyStudyReminders } from '@/lib/study-reminders';
 import type {
@@ -24,6 +24,7 @@ export interface DashboardStats {
   dueFlashcardsCount: number;
   accuracyPercent: number | null;
   totalAttempts: number;
+  studyStreakDays: number;
   recentFocus: FocusSession[];
   todayTasks: StudyTask[];
 }
@@ -216,10 +217,18 @@ export async function listStudyTasks(userId: string): Promise<StudyTask[]> {
   const rows = await db.getAllAsync<TaskDbRow>(
     `SELECT * FROM study_tasks
      WHERE user_id = ? AND deleted_at IS NULL
-     ORDER BY scheduled_date ASC, completed ASC, updated_at DESC`,
+     ORDER BY scheduled_date ASC, completed DESC, updated_at DESC`,
     userId
   );
-  return rows.map(mapTask);
+  const seen = new Set<string>();
+  const unique: StudyTask[] = [];
+  for (const row of rows) {
+    const key = normalizeTaskDedupeKey(row.title, row.scheduled_date);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(mapTask(row));
+  }
+  return unique;
 }
 
 export async function createStudyTask(params: {
@@ -328,8 +337,8 @@ export async function cleanupDuplicateSuggestedTasks(userId: string): Promise<nu
   const db = await getOfflineDb();
   const rows = await db.getAllAsync<TaskDbRow>(
     `SELECT * FROM study_tasks
-     WHERE user_id = ? AND deleted_at IS NULL AND completed = 0
-     ORDER BY updated_at ASC`,
+     WHERE user_id = ? AND deleted_at IS NULL
+     ORDER BY completed DESC, updated_at ASC`,
     userId
   );
 
@@ -338,9 +347,8 @@ export async function cleanupDuplicateSuggestedTasks(userId: string): Promise<nu
   let removed = 0;
 
   for (const r of rows) {
-    const dedupeKey = `${r.scheduled_date}:${r.subject ?? 'general'}:${r.title.trim().toLowerCase()}`;
-    const isDuplicateAptitude = r.subject === 'aptitude' && r.source === 'ai_suggested' && seen.has(`apt:${r.scheduled_date}`);
-    if (seen.has(dedupeKey) || isDuplicateAptitude) {
+    const dedupeKey = normalizeTaskDedupeKey(r.title, r.scheduled_date);
+    if (seen.has(dedupeKey)) {
       await db.runAsync(
         'UPDATE study_tasks SET deleted_at = ?, updated_at = ? WHERE id = ?',
         now,
@@ -355,7 +363,6 @@ export async function cleanupDuplicateSuggestedTasks(userId: string): Promise<nu
       removed += 1;
     } else {
       seen.add(dedupeKey);
-      if (r.subject === 'aptitude') seen.add(`apt:${r.scheduled_date}`);
     }
   }
   return removed;
@@ -382,6 +389,9 @@ export async function suggestWeeklyPlan(params: {
   const existingDaySubject = new Set(
     existingTasks.map((t) => `${t.scheduled_date}:${(t.subject ?? '').toLowerCase()}`)
   );
+  const existingTitleKeys = new Set(
+    existingTasks.map((t) => normalizeTaskDedupeKey(t.title, t.scheduled_date))
+  );
 
   const perTaskMinutes = Math.max(20, Math.min(60, Math.round(params.minutesPerDay)));
   const today = new Date();
@@ -391,20 +401,24 @@ export async function suggestWeeklyPlan(params: {
     const d = new Date(today.getTime() + i * 86400000);
     const dateKey = addisTodayKey(d);
     const subject = pool[i % pool.length];
-    if (existingDaySubject.has(`${dateKey}:${subject}`)) {
+    const label = subject.charAt(0).toUpperCase() + subject.slice(1);
+    const title = `${label} — Foundation review & practice`;
+    const titleKey = normalizeTaskDedupeKey(title, dateKey);
+
+    if (existingDaySubject.has(`${dateKey}:${subject}`) || existingTitleKeys.has(titleKey)) {
       continue;
     }
 
-    const label = subject.charAt(0).toUpperCase() + subject.slice(1);
     await createStudyTask({
       userId: params.userId,
-      title: `${label} — Foundation review & practice`,
+      title,
       subject,
       scheduledDate: dateKey,
       durationMinutes: perTaskMinutes,
       source: 'ai_suggested',
     });
     existingDaySubject.add(`${dateKey}:${subject}`);
+    existingTitleKeys.add(titleKey);
     created += 1;
   }
   return created;
@@ -850,7 +864,7 @@ export async function recordPracticeAttempt(params: {
     const todayKey = addisTodayKey();
     const existing = await db.getFirstAsync<{ id: string }>(
       `SELECT id FROM study_tasks
-       WHERE user_id = ? AND scheduled_date = ? AND title = ? AND deleted_at IS NULL`,
+       WHERE user_id = ? AND scheduled_date = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND deleted_at IS NULL`,
       params.userId,
       todayKey,
       revisionTitle
@@ -935,13 +949,56 @@ export async function getDashboardStats(userId: string): Promise<DashboardStats>
     ),
   ]);
 
-  const todayFocusRows = await db.getAllAsync<{ actual_seconds: number }>(
-    `SELECT actual_seconds FROM focus_sessions
-     WHERE user_id = ? AND mode = 'focus' AND deleted_at IS NULL
-       AND substr(started_at, 1, 10) = ?`,
-    userId,
-    today
-  );
+  const [todayFocusRows, streakFocusRows, streakAttemptRows, streakTaskRows] = await Promise.all([
+    db.getAllAsync<{ actual_seconds: number }>(
+      `SELECT actual_seconds FROM focus_sessions
+       WHERE user_id = ? AND mode = 'focus' AND deleted_at IS NULL
+         AND substr(started_at, 1, 10) = ?`,
+      userId,
+      today
+    ),
+    db.getAllAsync<{ started_at: string }>(
+      `SELECT started_at FROM focus_sessions
+       WHERE user_id = ? AND deleted_at IS NULL AND actual_seconds >= 60
+       ORDER BY started_at DESC LIMIT 120`,
+      userId
+    ),
+    db.getAllAsync<{ answered_at: string }>(
+      `SELECT answered_at FROM practice_attempts
+       WHERE user_id = ?
+       ORDER BY answered_at DESC LIMIT 200`,
+      userId
+    ),
+    db.getAllAsync<{ completed_at: string | null; scheduled_date: string }>(
+      `SELECT completed_at, scheduled_date FROM study_tasks
+       WHERE user_id = ? AND completed = 1 AND deleted_at IS NULL
+       ORDER BY scheduled_date DESC LIMIT 120`,
+      userId
+    ),
+  ]);
+
+  const activeDays = new Set<string>();
+  for (const r of streakFocusRows) {
+    if (r.started_at) activeDays.add(addisTodayKey(new Date(r.started_at)));
+  }
+  for (const r of streakAttemptRows) {
+    if (r.answered_at) activeDays.add(addisTodayKey(new Date(r.answered_at)));
+  }
+  for (const r of streakTaskRows) {
+    if (r.completed_at) activeDays.add(addisTodayKey(new Date(r.completed_at)));
+    else if (r.scheduled_date) activeDays.add(r.scheduled_date);
+  }
+
+  let studyStreakDays = 0;
+  const now = new Date();
+  let cursor = new Date(now);
+  if (!activeDays.has(addisTodayKey(cursor))) {
+    cursor = new Date(now.getTime() - 86400000);
+  }
+  while (activeDays.has(addisTodayKey(cursor))) {
+    studyStreakDays += 1;
+    cursor = new Date(cursor.getTime() - 86400000);
+  }
 
   const todayFocusMinutes = Math.round(
     todayFocusRows.reduce((sum, r) => sum + r.actual_seconds, 0) / 60
@@ -966,6 +1023,7 @@ export async function getDashboardStats(userId: string): Promise<DashboardStats>
     dueFlashcardsCount: dueRow?.count ?? 0,
     accuracyPercent,
     totalAttempts,
+    studyStreakDays,
     recentFocus,
     todayTasks,
   };

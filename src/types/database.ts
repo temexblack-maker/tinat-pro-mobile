@@ -177,3 +177,21 @@ export interface LiveKitJoinPayload {
     videoEnabled: boolean;
   };
 }
+
+export interface StudyAvailability {
+  user_id: string;
+  full_name: string | null;
+  grade: GradeLevel | string | null;
+  subject: string | null;
+  is_available: boolean;
+  updated_at?: string;
+}
+
+export interface StudyInvite {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  room_code: string;
+  status: 'pending' | 'accepted' | 'declined';
+  created_at?: string;
+}

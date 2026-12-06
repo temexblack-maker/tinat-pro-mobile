@@ -1,45 +1,60 @@
-import React, { useEffect, useRef } from 'react';
-import { Animated, Pressable, type PressableProps, type ViewStyle } from 'react-native';
+import React, { useEffect } from 'react';
+import { Pressable, type PressableProps, type StyleProp, View, type ViewProps, type ViewStyle } from 'react-native';
+import Animated, {
+  FadeInDown,
+  useAnimatedProps,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
+import { CARD_SHADOW } from '@/constants/theme';
+
+const AnimatedSvgCircle = Animated.createAnimatedComponent(Circle);
 
 interface SpringPressableProps extends PressableProps {
   children: React.ReactNode;
   className?: string;
+  containerClassName?: string;
+  containerStyle?: StyleProp<ViewStyle>;
   scaleTo?: number;
 }
 
+/** Tactile spring-animated pressable powered by Reanimated. */
 export function SpringPressable({
   children,
-  scaleTo = 0.97,
+  scaleTo = 0.96,
   onPressIn,
   onPressOut,
   className,
+  containerClassName,
+  containerStyle,
   style,
+  disabled,
   ...rest
 }: SpringPressableProps) {
-  const scale = useRef(new Animated.Value(1)).current;
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
 
   return (
-    <Animated.View style={{ transform: [{ scale }] }}>
+    <Animated.View className={containerClassName} style={[animatedStyle, containerStyle]}>
       <Pressable
         {...rest}
+        disabled={disabled}
         className={className}
         style={style}
         onPressIn={(e) => {
-          Animated.spring(scale, {
-            toValue: scaleTo,
-            useNativeDriver: true,
-            speed: 45,
-            bounciness: 4,
-          }).start();
+          if (!disabled) {
+            scale.value = withSpring(scaleTo, { damping: 16, stiffness: 320 });
+          }
           onPressIn?.(e);
         }}
         onPressOut={(e) => {
-          Animated.spring(scale, {
-            toValue: 1,
-            useNativeDriver: true,
-            speed: 35,
-            bounciness: 6,
-          }).start();
+          scale.value = withSpring(1, { damping: 14, stiffness: 260 });
           onPressOut?.(e);
         }}>
         {children}
@@ -48,6 +63,43 @@ export function SpringPressable({
   );
 }
 
+/** Staggered FadeInDown entrance container for screen sections. */
+export function AnimatedSection({
+  index = 0,
+  children,
+  className,
+  style,
+  ...rest
+}: ViewProps & { index?: number; className?: string }) {
+  return (
+    <Animated.View
+      entering={FadeInDown.delay(index * 60).springify().damping(18)}
+      className={className}
+      style={style}
+      {...rest}>
+      {children}
+    </Animated.View>
+  );
+}
+
+/** Standard elevated white surface card matching Tinat Pro's surface hierarchy. */
+export function SurfaceCard({
+  children,
+  className = '',
+  style,
+  ...rest
+}: ViewProps & { className?: string }) {
+  return (
+    <View
+      className={`rounded-[18px] border border-slate-200 bg-white ${className}`}
+      style={[CARD_SHADOW, style]}
+      {...rest}>
+      {children}
+    </View>
+  );
+}
+
+/** Smooth Reanimated horizontal progress bar. */
 export function AnimatedProgressBar({
   percent,
   color = '#2563EB',
@@ -59,26 +111,21 @@ export function AnimatedProgressBar({
   color?: string;
   trackColor?: string;
   height?: number;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
 }) {
   const clamped = Math.max(0, Math.min(100, percent));
-  const anim = useRef(new Animated.Value(clamped)).current;
+  const progress = useSharedValue(clamped);
 
   useEffect(() => {
-    Animated.timing(anim, {
-      toValue: clamped,
-      duration: 320,
-      useNativeDriver: false,
-    }).start();
-  }, [anim, clamped]);
+    progress.value = withTiming(clamped, { duration: 420 });
+  }, [clamped, progress]);
 
-  const widthInterpolated = anim.interpolate({
-    inputRange: [0, 100],
-    outputRange: ['0%', '100%'],
-  });
+  const fillStyle = useAnimatedStyle(() => ({
+    width: `${progress.value}%`,
+  }));
 
   return (
-    <Animated.View
+    <View
       style={[
         {
           height,
@@ -90,13 +137,91 @@ export function AnimatedProgressBar({
         style,
       ]}>
       <Animated.View
-        style={{
-          height: '100%',
-          width: widthInterpolated,
-          backgroundColor: color,
-          borderRadius: 999,
-        }}
+        style={[
+          {
+            height: '100%',
+            backgroundColor: color,
+            borderRadius: 999,
+          },
+          fillStyle,
+        ]}
       />
-    </Animated.View>
+    </View>
+  );
+}
+
+/** SVG + Reanimated circular progress ring supporting gradients and center overlays. */
+export function CircularProgressRing({
+  size = 64,
+  strokeWidth = 6,
+  progress,
+  color = '#2563EB',
+  gradientToColor,
+  trackColor = '#E2E8F0',
+  duration = 450,
+  children,
+}: {
+  size?: number;
+  strokeWidth?: number;
+  progress: number;
+  color?: string;
+  gradientToColor?: string;
+  trackColor?: string;
+  duration?: number;
+  children?: React.ReactNode;
+}) {
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(0, Math.min(1, progress));
+  const animatedProgress = useSharedValue(clamped);
+  const gradientId = React.useId();
+
+  useEffect(() => {
+    animatedProgress.value = withTiming(clamped, { duration });
+  }, [animatedProgress, clamped, duration]);
+
+  const animatedProps = useAnimatedProps(() => ({
+    strokeDashoffset: circumference * (1 - animatedProgress.value),
+  }));
+
+  const center = size / 2;
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <Svg width={size} height={size} style={{ transform: [{ rotate: '-90deg' }] }}>
+        {gradientToColor ? (
+          <Defs>
+            <LinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="100%">
+              <Stop offset="0%" stopColor={color} />
+              <Stop offset="100%" stopColor={gradientToColor} />
+            </LinearGradient>
+          </Defs>
+        ) : null}
+        <Circle
+          cx={center}
+          cy={center}
+          r={radius}
+          stroke={trackColor}
+          strokeWidth={strokeWidth}
+          fill="none"
+        />
+        <AnimatedSvgCircle
+          cx={center}
+          cy={center}
+          r={radius}
+          stroke={gradientToColor ? `url(#${gradientId})` : color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={`${circumference} ${circumference}`}
+          animatedProps={animatedProps}
+          fill="none"
+        />
+      </Svg>
+      {children ? (
+        <View style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}>
+          {children}
+        </View>
+      ) : null}
+    </View>
   );
 }

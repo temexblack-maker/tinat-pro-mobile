@@ -5,51 +5,73 @@
 
 import '@/global.css';
 
-import { Platform } from 'react-native';
+import { Platform, type ViewStyle } from 'react-native';
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: '#0F1E36',
+    background: '#F4F6FB',
+    backgroundElement: '#FFFFFF',
+    backgroundSelected: '#E2E8F0',
+    textSecondary: '#64748B',
   },
   dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
+    text: '#FFFFFF',
+    background: '#0F1E36',
+    backgroundElement: '#1B3154',
+    backgroundSelected: '#253D66',
+    textSecondary: '#CBD5E1',
   },
 } as const;
 
 export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
 
+export const FontFamily = {
+  regular: 'PlusJakartaSans_400Regular',
+  medium: 'PlusJakartaSans_500Medium',
+  semibold: 'PlusJakartaSans_600SemiBold',
+  bold: 'PlusJakartaSans_700Bold',
+} as const;
+
 export const Fonts = Platform.select({
   ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
+    sans: FontFamily.regular,
     serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
+    rounded: FontFamily.semibold,
     mono: 'ui-monospace',
   },
   default: {
-    sans: 'normal',
+    sans: FontFamily.regular,
     serif: 'serif',
-    rounded: 'normal',
+    rounded: FontFamily.semibold,
     mono: 'monospace',
   },
   web: {
-    sans: 'var(--font-display)',
+    sans: `'Plus Jakarta Sans', var(--font-display), sans-serif`,
     serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
+    rounded: `'Plus Jakarta Sans', var(--font-rounded), sans-serif`,
     mono: 'var(--font-mono)',
   },
 });
+
+export const Surface = {
+  canvas: '#F4F6FB',
+  card: '#FFFFFF',
+  border: '#E2E8F0',
+  cardRadius: 18,
+  navy: '#0F1E36',
+  blue: '#2563EB',
+  indigo: '#3730A3',
+  gold: '#D9A441',
+} as const;
+
+export const CARD_SHADOW: ViewStyle = {
+  shadowColor: '#0F1E36',
+  shadowOffset: { width: 0, height: 4 },
+  shadowOpacity: 0.06,
+  shadowRadius: 12,
+  elevation: 3,
+};
 
 export const Spacing = {
   half: 2,

@@ -11,7 +11,7 @@ export default function SettingsScreen() {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-[#F7F8FC]" edges={['top']}>
+    <SafeAreaView className="flex-1 bg-[#F4F6FB]" edges={['top']}>
       <ProfileSettingsView />
     </SafeAreaView>
   );

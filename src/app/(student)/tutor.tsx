@@ -1,9 +1,14 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
+  ArrowLeftRight,
   BookmarkPlus,
+  CalendarClock,
+  ChevronRight,
   Flag,
   HeartHandshake,
+  HelpCircle,
+  Languages,
   Paperclip,
   Send,
   Sparkles,
@@ -13,14 +18,22 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
   ScrollView,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import Animated, {
+  FadeInDown,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import { SpringPressable } from '@/components/ui/AnimatedPrimitives';
-import { SUBJECTS } from '@/constants/curriculum';
+import { formatGradeLabel, SUBJECTS } from '@/constants/curriculum';
+import { CARD_SHADOW } from '@/constants/theme';
 import { isProTier } from '@/lib/app-settings';
 import { invokeEdgeFunction, uriToArrayBuffer } from '@/lib/edge-functions';
 import { generateUuid } from '@/lib/offline-db';
@@ -47,10 +60,45 @@ interface AiNotesJobResponse {
 }
 
 const STARTER_PROMPTS = [
-  'Quiz me on 5 EUEE questions',
-  'Explain a topic step-by-step in Amharic',
-  'Help me build a 30-min study plan',
+  {
+    text: 'Quiz me on 5 EUEE questions',
+    subtitle: 'Instant exam-style practice with hints',
+    bg: '#ECFDF5',
+    border: '#A7F3D0',
+    color: '#059669',
+    icon: 'quiz' as const,
+  },
+  {
+    text: 'Explain a topic step-by-step in Amharic',
+    subtitle: 'Clear bilingual walkthroughs',
+    bg: '#EFF6FF',
+    border: '#BFDBFE',
+    color: '#2563EB',
+    icon: 'lang' as const,
+  },
+  {
+    text: 'Help me build a 30-min study plan',
+    subtitle: 'Quick focused routine for today',
+    bg: '#FFFBEB',
+    border: '#FDE68A',
+    color: '#D97706',
+    icon: 'plan' as const,
+  },
 ];
+
+function renderFormattedText(text: string) {
+  const parts = text.split(/(\*\*[^*]+?\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <Text key={idx} style={{ fontWeight: '700' }} className="font-jakarta-bold">
+          {part.slice(2, -2)}
+        </Text>
+      );
+    }
+    return part;
+  });
+}
 
 export default function TutorScreen() {
   const router = useRouter();
@@ -68,9 +116,23 @@ export default function TutorScreen() {
     {
       id: 'welcome',
       role: 'model',
-      text: 'Selam! Ask any Grade 9–12 or National Exam question. I can explain step by step in English or Amharic.',
+      text: 'Selam! Ask any Grade 9–12 or EUEE question. I can explain step by step in English or Amharic.',
     },
   ]);
+
+  const badgeGlow = useSharedValue(0.6);
+
+  useEffect(() => {
+    badgeGlow.value = withRepeat(
+      withSequence(withTiming(1, { duration: 1400 }), withTiming(0.6, { duration: 1400 })),
+      -1,
+      true
+    );
+  }, [badgeGlow]);
+
+  const glowStyle = useAnimatedStyle(() => ({
+    opacity: badgeGlow.value,
+  }));
 
   useEffect(() => {
     if (params.preset === 'reset') {
@@ -256,47 +318,77 @@ export default function TutorScreen() {
 
   return (
     <KeyboardAvoidingView
-      className="flex-1 bg-[#F7F8FC]"
+      className="flex-1 bg-[#F4F6FB]"
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View className="border-b border-slate-200 bg-white px-4 py-3">
-        <View className="flex-row items-center justify-between">
-          <View className="flex-row items-center gap-2">
-            <Sparkles size={18} color="#2563EB" />
-            <Text className="text-base font-bold text-[#0F1E36]">Your study companion</Text>
+      {/* Glowing AI Companion Header */}
+      <View className="border-b border-slate-200 bg-white px-4 py-3" style={CARD_SHADOW}>
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-1 flex-row items-center gap-2.5">
+            <View className="relative h-10 w-10 items-center justify-center">
+              <Animated.View
+                style={glowStyle}
+                className="absolute inset-0 rounded-2xl bg-violet-200"
+              />
+              <View className="h-9 w-9 items-center justify-center rounded-xl bg-[#4F46E5]">
+                <Sparkles size={18} color="#FFFFFF" />
+              </View>
+            </View>
+            <View className="flex-1">
+              <Text className="font-jakarta-bold text-base text-[#0F1E36]">
+                Tinat AI Companion
+              </Text>
+              <Text className="font-jakarta text-[11px] text-slate-500">
+                {profile?.grade ? formatGradeLabel(profile.grade) : 'Grades 9–12'} · Step-by-step tutor
+              </Text>
+            </View>
           </View>
-          <Pressable
+
+          {/* Clear Language Toggle */}
+          <SpringPressable
             onPress={() => setLang(lang === 'en' ? 'am' : 'en')}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
-            <Text className="font-sans text-xs font-semibold text-[#0F1E36]">
-              EN / አማርኛ ({lang === 'en' ? 'EN' : 'አማ'})
+            className="flex-row items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5">
+            <ArrowLeftRight size={13} color="#2563EB" />
+            <Text className="font-jakarta-bold text-xs text-[#2563EB]">
+              {lang === 'en' ? 'English' : 'አማርኛ'}
             </Text>
-          </Pressable>
+            <Text className="font-jakarta text-[10px] text-slate-500">
+              ⇄ {lang === 'en' ? 'አማ' : 'EN'}
+            </Text>
+          </SpringPressable>
         </View>
 
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           className="mt-2.5"
-          contentContainerStyle={{ paddingRight: 16 }}>
+          contentContainerStyle={{ paddingRight: 20 }}>
           <View className="flex-row gap-1.5">
-            <Pressable
+            <SpringPressable
               onPress={() => setSubject('all')}
-              className={`rounded-full px-3 py-1 ${subject === 'all' ? 'bg-[#0F1E36]' : 'bg-slate-100'}`}>
+              className={`rounded-full px-3 py-1 ${
+                subject === 'all' ? 'bg-[#0F1E36]' : 'bg-[#F4F6FB]'
+              }`}>
               <Text
-                className={`font-sans text-[11px] font-semibold ${subject === 'all' ? 'text-white' : 'text-slate-700'}`}>
+                className={`font-jakarta-semibold text-[11px] ${
+                  subject === 'all' ? 'text-white' : 'text-slate-700'
+                }`}>
                 General
               </Text>
-            </Pressable>
+            </SpringPressable>
             {SUBJECTS.map((s) => (
-              <Pressable
+              <SpringPressable
                 key={s.id}
                 onPress={() => setSubject(s.id)}
-                className={`rounded-full px-3 py-1 ${subject === s.id ? 'bg-[#2563EB]' : 'bg-slate-100'}`}>
+                className={`rounded-full px-3 py-1 ${
+                  subject === s.id ? 'bg-[#2563EB]' : 'bg-[#F4F6FB]'
+                }`}>
                 <Text
-                  className={`font-sans text-[11px] font-semibold ${subject === s.id ? 'text-white' : 'text-slate-700'}`}>
+                  className={`font-jakarta-semibold text-[11px] ${
+                    subject === s.id ? 'text-white' : 'text-slate-700'
+                  }`}>
                   {s.name}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             ))}
           </View>
         </ScrollView>
@@ -307,82 +399,106 @@ export default function TutorScreen() {
         className="flex-1 px-4 py-3"
         contentContainerStyle={{ gap: 12, paddingBottom: 16 }}>
         {messages.map((m) => (
-          <View
+          <Animated.View
             key={m.id}
-            className={`max-w-[88%] rounded-2xl p-3.5 ${
+            entering={FadeInDown.duration(180)}
+            className={`max-w-[88%] rounded-[18px] p-3.5 ${
               m.role === 'user'
                 ? 'self-end bg-[#2563EB]'
                 : 'self-start border border-slate-200 bg-white'
-            }`}>
+            }`}
+            style={m.role === 'model' ? CARD_SHADOW : undefined}>
             <Text
-              className={`font-sans text-sm leading-5 ${m.role === 'user' ? 'text-white' : 'text-slate-800'}`}>
-              {m.text}
+              className={`font-jakarta text-sm leading-5 ${
+                m.role === 'user' ? 'text-white' : 'text-slate-800'
+              }`}>
+              {renderFormattedText(m.text)}
             </Text>
 
             {m.role === 'model' && m.id !== 'welcome' ? (
               <View className="mt-2.5 flex-row gap-3 border-t border-slate-100 pt-2">
-                <Pressable
+                <SpringPressable
                   onPress={() => void handleSaveAsNote(m)}
                   className="flex-row items-center gap-1">
                   <BookmarkPlus size={13} color={m.saved ? '#16A34A' : '#2563EB'} />
-                  <Text className="font-sans text-[11px] font-semibold text-slate-600">
+                  <Text className="font-jakarta-semibold text-[11px] text-slate-600">
                     {m.saved ? 'Saved to Notes' : 'Save note'}
                   </Text>
-                </Pressable>
-                <Pressable
+                </SpringPressable>
+                <SpringPressable
                   onPress={() => void handleReportAnswer(m)}
                   className="flex-row items-center gap-1">
                   <Flag size={13} color={m.reported ? '#DC2626' : '#64748B'} />
-                  <Text className="font-sans text-[11px] font-semibold text-slate-500">
+                  <Text className="font-jakarta-semibold text-[11px] text-slate-500">
                     {m.reported ? 'Reported' : 'Report'}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               </View>
             ) : null}
-          </View>
+          </Animated.View>
         ))}
 
         {isEmptyChat ? (
-          <View className="gap-2 pt-1">
-            <Text className="font-sans text-xs font-semibold text-slate-500">
+          <View className="gap-2.5 pt-1">
+            <Text className="font-jakarta-semibold text-xs text-slate-500">
               Try a starter prompt:
             </Text>
             {STARTER_PROMPTS.map((starter) => (
               <SpringPressable
-                key={starter}
-                onPress={() => void sendMessage(starter)}
-                className="self-start rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5">
-                <Text className="font-sans text-xs font-semibold text-[#0F1E36]">{starter}</Text>
+                key={starter.text}
+                onPress={() => void sendMessage(starter.text)}
+                className="flex-row items-center gap-3 rounded-[18px] border border-slate-200 bg-white p-3.5"
+                style={CARD_SHADOW}>
+                <View
+                  style={{ backgroundColor: starter.bg, borderColor: starter.border }}
+                  className="h-10 w-10 items-center justify-center rounded-xl border">
+                  {starter.icon === 'quiz' ? (
+                    <HelpCircle size={18} color={starter.color} />
+                  ) : starter.icon === 'lang' ? (
+                    <Languages size={18} color={starter.color} />
+                  ) : (
+                    <CalendarClock size={18} color={starter.color} />
+                  )}
+                </View>
+                <View className="flex-1">
+                  <Text className="font-jakarta-bold text-xs text-[#0F1E36]">{starter.text}</Text>
+                  <Text className="mt-0.5 font-jakarta text-[11px] text-slate-500">
+                    {starter.subtitle}
+                  </Text>
+                </View>
+                <ChevronRight size={16} color="#94A3B8" />
               </SpringPressable>
             ))}
           </View>
         ) : null}
 
         {busy ? (
-          <View className="self-start flex-row items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+          <View
+            className="self-start flex-row items-center gap-2 rounded-[18px] border border-slate-200 bg-white px-4 py-3"
+            style={CARD_SHADOW}>
             <ActivityIndicator size="small" color="#2563EB" />
-            <Text className="font-sans text-xs text-slate-500">Thinking...</Text>
+            <Text className="font-jakarta text-xs text-slate-500">Thinking...</Text>
           </View>
         ) : null}
 
         {errorMsg ? (
-          <View className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 gap-2">
-            <Text className="font-sans text-xs text-amber-900">{errorMsg}</Text>
+          <View className="gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5">
+            <Text className="font-jakarta text-xs text-amber-900">{errorMsg}</Text>
             {!proActive && errorMsg.includes('Upgrade to Pro') ? (
-              <Pressable
+              <SpringPressable
                 onPress={() => router.push('/(student)/billing')}
                 className="self-start rounded-lg bg-[#0F1E36] px-3 py-1.5">
-                <Text className="font-sans text-[11px] font-bold text-[#D9A441]">
+                <Text className="font-jakarta-bold text-[11px] text-[#D9A441]">
                   Upgrade to Pro
                 </Text>
-              </Pressable>
+              </SpringPressable>
             ) : null}
           </View>
         ) : null}
       </ScrollView>
 
-      <View className="border-t border-slate-200 bg-white px-4 pt-2.5 pb-3 gap-2">
-        <Pressable
+      <View className="gap-2 border-t border-slate-200 bg-white px-4 pt-2.5 pb-3">
+        <SpringPressable
           onPress={() =>
             void sendMessage(
               'I am feeling overwhelmed with studying right now. Please help me calm down, reset, and pick one tiny 5-minute step.'
@@ -391,22 +507,22 @@ export default function TutorScreen() {
           disabled={busy}
           className="self-start flex-row items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-3 py-1.5">
           <HeartHandshake size={13} color="#0F766E" />
-          <Text className="font-sans text-xs font-semibold text-teal-900">
+          <Text className="font-jakarta-semibold text-xs text-teal-900">
             Feeling overwhelmed — help me reset
           </Text>
-        </Pressable>
+        </SpringPressable>
 
         <View className="flex-row items-center gap-2">
-          <Pressable
+          <SpringPressable
             accessibilityLabel="Upload PDF or TXT"
             onPress={() => void handleAttachPdfOrTxt()}
             disabled={busy}
-            className="h-11 flex-row items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5">
+            className="h-11 flex-row items-center justify-center gap-1 rounded-xl border border-slate-200 bg-[#F4F6FB] px-2.5">
             <Paperclip size={16} color="#0F1E36" />
-            <Text className="font-sans text-[11px] font-semibold text-[#0F1E36]">PDF/TXT</Text>
-          </Pressable>
+            <Text className="font-jakarta-semibold text-[11px] text-[#0F1E36]">PDF/TXT</Text>
+          </SpringPressable>
           <TextInput
-            className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-sans text-sm text-slate-900"
+            className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-[#F4F6FB] px-3.5 font-jakarta text-sm text-slate-900"
             placeholder="Ask a question..."
             placeholderTextColor="#94A3B8"
             value={prompt}

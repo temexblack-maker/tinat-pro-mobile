@@ -1,13 +1,21 @@
 import { CheckCircle2, RotateCcw, Trophy, XCircle } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
-import { AnimatedProgressBar, SpringPressable } from '@/components/ui/AnimatedPrimitives';
+import Animated, { FadeInDown } from 'react-native-reanimated';
+import {
+  AnimatedProgressBar,
+  SpringPressable,
+  SurfaceCard,
+} from '@/components/ui/AnimatedPrimitives';
+import { formatGradeLabel, formatSubjectLabel, getSubjectMeta } from '@/constants/curriculum';
 import { saveContinueStudying } from '@/lib/continue-studying';
 import { listPracticeQuestions, recordPracticeAttempt } from '@/lib/student-repo';
 import { useApp } from '@/providers/AppProvider';
 import type { PracticeQuestion } from '@/types/database';
 
 type QuestionItem = Omit<PracticeQuestion, 'review_status' | 'deleted_at'>;
+
+const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E'] as const;
 
 export function PracticeTab({
   subject,
@@ -70,7 +78,7 @@ export function PracticeTab({
       kind: 'quiz',
       subject: current.subject,
       grade: current.grade,
-      title: `${current.subject.charAt(0).toUpperCase() + current.subject.slice(1)} · ${current.topic}`,
+      title: `${formatSubjectLabel(current.subject)} · ${current.topic}`,
       itemId: current.id,
       currentIndex: nextIdx,
       totalItems: questions.length,
@@ -83,37 +91,53 @@ export function PracticeTab({
 
   if (!current) {
     return (
-      <View className="rounded-2xl border border-slate-200 bg-white p-5">
-        <Text className="text-base font-bold text-[#0F1E36]">No questions for this filter</Text>
-        <Text className="mt-1 font-sans text-xs text-slate-500">
+      <SurfaceCard className="p-5">
+        <Text className="font-jakarta-bold text-base text-[#0F1E36]">
+          No questions for this filter
+        </Text>
+        <Text className="mt-1 font-jakarta text-xs text-slate-500">
           Switch Grade or Subject to &quot;All&quot; to practice cached offline questions.
         </Text>
-      </View>
+      </SurfaceCard>
     );
   }
 
+  const subjMeta = getSubjectMeta(current.subject);
+
   return (
     <View className="gap-4">
-      <View className="rounded-2xl border border-slate-200 bg-white px-4 py-3 gap-2">
+      <SurfaceCard className="gap-2.5 px-4 py-3.5">
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center gap-2">
-            <Trophy size={16} color="#D9A441" />
-            <Text className="font-sans text-xs font-bold text-[#0F1E36]">
+            <View className="h-7 w-7 items-center justify-center rounded-lg bg-amber-50">
+              <Trophy size={15} color="#D9A441" />
+            </View>
+            <Text className="font-jakarta-bold text-xs text-[#0F1E36]">
               Question {index + 1} of {questions.length}
             </Text>
           </View>
-          <Text className="font-sans text-xs font-semibold text-[#2563EB]">
-            Score: {score.correct} / {score.total}
+          <View className="rounded-full bg-blue-50 px-2.5 py-1">
+            <Text className="font-jakarta-bold text-xs text-[#2563EB]">
+              Score: {score.correct} / {score.total}
+            </Text>
+          </View>
+        </View>
+        <AnimatedProgressBar percent={quizPercent} color="#2563EB" height={7} />
+      </SurfaceCard>
+
+      <SurfaceCard className="p-5">
+        <View
+          style={{ backgroundColor: subjMeta?.badgeBg ?? '#DBEAFE' }}
+          className="self-start rounded-full px-2.5 py-0.5">
+          <Text
+            style={{ color: subjMeta?.accent ?? '#2563EB' }}
+            className="font-jakarta-bold text-[10px] uppercase tracking-wider">
+            {formatSubjectLabel(current.subject)} · {formatGradeLabel(current.grade)} ·{' '}
+            {current.topic}
           </Text>
         </View>
-        <AnimatedProgressBar percent={quizPercent} />
-      </View>
 
-      <View className="rounded-2xl border border-slate-200 bg-white p-5">
-        <Text className="font-sans text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
-          {current.subject} · Grade {current.grade} · {current.topic}
-        </Text>
-        <Text className="mt-2 text-base font-bold leading-6 text-[#0F1E36]">
+        <Text className="mt-2.5 font-jakarta-bold text-base leading-6 text-[#0F1E36]">
           {current.question}
         </Text>
 
@@ -121,10 +145,20 @@ export function PracticeTab({
           {current.options.map((opt, idx) => {
             const isPicked = selected === idx;
             const isAnswer = idx === current.correct_index;
-            let containerClass = 'border-slate-200 bg-slate-50';
+            let containerClass = 'border-slate-200 bg-[#F4F6FB]';
+            let badgeBg = 'bg-white border-slate-200';
+            let badgeText = 'text-[#0F1E36]';
+
             if (selected !== null) {
-              if (isAnswer) containerClass = 'border-green-500 bg-green-50';
-              else if (isPicked) containerClass = 'border-red-400 bg-red-50';
+              if (isAnswer) {
+                containerClass = 'border-emerald-500 bg-emerald-50';
+                badgeBg = 'bg-emerald-600 border-emerald-600';
+                badgeText = 'text-white';
+              } else if (isPicked) {
+                containerClass = 'border-red-400 bg-red-50';
+                badgeBg = 'bg-red-600 border-red-600';
+                badgeText = 'text-white';
+              }
             }
 
             return (
@@ -132,14 +166,20 @@ export function PracticeTab({
                 key={`${current.id}-${idx}`}
                 onPress={() => void handleAnswer(idx)}
                 disabled={selected !== null}
-                className={`min-h-[48px] flex-row items-center justify-between rounded-xl border px-4 py-3 ${containerClass}`}>
-                <Text className="flex-1 pr-2 font-sans text-sm font-medium text-[#0F1E36]">
-                  {opt}
-                </Text>
+                className={`min-h-[52px] flex-row items-center gap-3 rounded-2xl border px-3.5 py-3 ${containerClass}`}>
+                <View
+                  className={`h-8 w-8 items-center justify-center rounded-full border ${badgeBg}`}>
+                  <Text className={`font-jakarta-bold text-xs ${badgeText}`}>
+                    {OPTION_LETTERS[idx] ?? idx + 1}
+                  </Text>
+                </View>
+
+                <Text className="flex-1 font-jakarta-medium text-sm text-[#0F1E36]">{opt}</Text>
+
                 {selected !== null && isAnswer ? (
-                  <CheckCircle2 size={18} color="#16A34A" />
+                  <CheckCircle2 size={19} color="#16A34A" />
                 ) : selected !== null && isPicked && !isAnswer ? (
-                  <XCircle size={18} color="#DC2626" />
+                  <XCircle size={19} color="#DC2626" />
                 ) : null}
               </SpringPressable>
             );
@@ -147,13 +187,33 @@ export function PracticeTab({
         </View>
 
         {selected !== null ? (
-          <View className="mt-4 rounded-xl bg-slate-100 p-3.5">
-            <Text className="text-xs font-bold text-[#0F1E36]">Explanation</Text>
-            <Text className="mt-1 font-sans text-xs leading-4 text-slate-700">
+          <Animated.View
+            entering={FadeInDown.duration(220).springify()}
+            className={`mt-4 rounded-2xl border p-4 ${
+              selected === current.correct_index
+                ? 'border-emerald-200 bg-emerald-50/70'
+                : 'border-red-200 bg-red-50/70'
+            }`}>
+            <View className="flex-row items-center gap-2">
+              {selected === current.correct_index ? (
+                <CheckCircle2 size={16} color="#16A34A" />
+              ) : (
+                <XCircle size={16} color="#DC2626" />
+              )}
+              <Text
+                className={`font-jakarta-bold text-xs ${
+                  selected === current.correct_index ? 'text-emerald-800' : 'text-red-800'
+                }`}>
+                {selected === current.correct_index ? 'Correct! Great work' : 'Explanation'}
+              </Text>
+            </View>
+
+            <Text className="mt-1.5 font-jakarta text-xs leading-5 text-slate-700">
               {current.explanation}
             </Text>
+
             {selected !== current.correct_index ? (
-              <Text className="mt-2 font-sans text-[11px] font-semibold text-amber-800">
+              <Text className="mt-2 font-jakarta-semibold text-[11px] text-amber-800">
                 Added a revision task for {current.topic} to your Study Planner.
               </Text>
             ) : null}
@@ -163,15 +223,15 @@ export function PracticeTab({
                 setSelected(null);
                 setIndex((prev) => (prev + 1 < questions.length ? prev + 1 : 0));
               }}
-              className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#2563EB]">
+              className="mt-3.5 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#2563EB]">
               {index + 1 >= questions.length ? <RotateCcw size={15} color="#FFFFFF" /> : null}
-              <Text className="font-sans text-xs font-semibold text-white">
+              <Text className="font-jakarta-semibold text-xs text-white">
                 {index + 1 < questions.length ? 'Next question →' : 'Restart quiz'}
               </Text>
             </SpringPressable>
-          </View>
+          </Animated.View>
         ) : null}
-      </View>
+      </SurfaceCard>
     </View>
   );
 }
