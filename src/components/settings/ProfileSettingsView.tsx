@@ -6,17 +6,24 @@ import {
   Check,
   ChevronRight,
   Crown,
+  FileText,
+  Gift,
   KeyRound,
   LogOut,
   MessageCircle,
+  Moon,
   Phone,
   ShieldCheck,
+  Sparkles,
+  Sun,
+  X,
 } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Linking,
+  Modal,
   ScrollView,
   Switch,
   Text,
@@ -28,24 +35,14 @@ import {
   SpringPressable,
   SurfaceCard,
 } from '@/components/ui/AnimatedPrimitives';
-import {
-  GRADES,
-  normalizeGradeValue,
-  normalizeSubjectId,
-  STREAMS,
-  SUBJECTS,
-} from '@/constants/curriculum';
+import { GRADES, normalizeGradeValue, STREAMS } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
-import { isProTier } from '@/lib/app-settings';
+import { isProfilePro } from '@/lib/app-settings';
 import { getDailyRemindersEnabled, setDailyRemindersEnabled } from '@/lib/study-reminders';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
+import { useAppTheme } from '@/providers/ThemeProvider';
 import type { AppLanguage, GradeLevel, StudyStream } from '@/types/database';
-
-function normalizeSubjectList(list?: string[] | null): string[] {
-  if (!Array.isArray(list)) return [];
-  return Array.from(new Set(list.map((s) => normalizeSubjectId(s)).filter(Boolean)));
-}
 
 function normalizeStreamValue(raw?: string | null): StudyStream | null {
   if (!raw) return null;
@@ -58,7 +55,19 @@ function normalizeStreamValue(raw?: string | null): StudyStream | null {
 
 export function ProfileSettingsView() {
   const router = useRouter();
-  const { session, profile, appSettings, refreshProfile, signOut, isOnline } = useApp();
+  const { isDark, colors, setTheme } = useAppTheme();
+  const {
+    session,
+    profile,
+    appSettings,
+    aiLanguage,
+    setAiLanguage,
+    previewAsStudent,
+    setPreviewAsStudent,
+    refreshProfile,
+    signOut,
+    isOnline,
+  } = useApp();
 
   const authPhone =
     profile?.phone ||
@@ -70,13 +79,10 @@ export function ProfileSettingsView() {
 
   const [fullName, setFullName] = useState(profile?.full_name ?? profile?.nickname ?? '');
   const [phone, setPhone] = useState(authPhone);
+  const [schoolName, setSchoolName] = useState(profile?.school_name ?? '');
   const [grade, setGrade] = useState<GradeLevel | null>(normalizeGradeValue(profile?.grade));
   const [stream, setStream] = useState<StudyStream | null>(normalizeStreamValue(profile?.stream));
-  const [language, setLanguage] = useState<AppLanguage>(profile?.language ?? 'en');
-  const [dailyGoal, setDailyGoal] = useState(String(profile?.daily_goal_minutes ?? 60));
-  const [selectedSubjects, setSelectedSubjects] = useState<string[]>(
-    normalizeSubjectList(profile?.selected_subjects)
-  );
+  const [language, setLanguage] = useState<AppLanguage>(aiLanguage);
   const [championshipOptIn, setChampionshipOptIn] = useState(
     profile?.championship_opt_in ?? false
   );
@@ -88,8 +94,9 @@ export function ProfileSettingsView() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMsg, setPwMsg] = useState('');
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
-  const proActive = isProTier(profile?.tier);
+  const proActive = isProfilePro(profile);
   const displayEmail = profile?.email || session?.user?.email || 'No email';
   const displayName = profile?.full_name || profile?.nickname || 'Student';
 
@@ -106,13 +113,12 @@ export function ProfileSettingsView() {
       } else {
         setStream(nextStream);
       }
-      setLanguage(profile.language);
-      setDailyGoal(String(profile.daily_goal_minutes));
-      setSelectedSubjects(normalizeSubjectList(profile.selected_subjects));
+      setLanguage(aiLanguage);
+      setSchoolName(profile.school_name ?? '');
       setChampionshipOptIn(profile.championship_opt_in);
     }
     setPhone(authPhone);
-  }, [authPhone, profile]);
+  }, [aiLanguage, authPhone, profile]);
 
   useEffect(() => {
     void getDailyRemindersEnabled().then(setDailyReminders);
@@ -135,13 +141,6 @@ export function ProfileSettingsView() {
     }
   }
 
-  function toggleSubject(subjectId: string) {
-    const norm = normalizeSubjectId(subjectId);
-    setSelectedSubjects((prev) =>
-      prev.includes(norm) ? prev.filter((s) => s !== norm) : [...prev, norm]
-    );
-  }
-
   async function handleSavePreferences() {
     const userId = profile?.id ?? session?.user?.id;
     if (!userId) return;
@@ -152,7 +151,6 @@ export function ProfileSettingsView() {
 
     const cleanName = fullName.trim() || 'Student';
     const cleanPhone = phone.trim();
-    const goalNum = Math.max(10, Math.min(600, Number.parseInt(dailyGoal, 10) || 60));
     const effectiveStream: StudyStream | null =
       grade === '9' || grade === '10'
         ? 'general'
@@ -169,11 +167,10 @@ export function ProfileSettingsView() {
         .update({
           full_name: cleanName,
           nickname: cleanName,
+          school_name: schoolName.trim() || null,
           grade,
           stream: effectiveStream,
           language,
-          daily_goal_minutes: goalNum,
-          selected_subjects: normalizeSubjectList(selectedSubjects),
           championship_opt_in: championshipOptIn,
         })
         .eq('id', userId),
@@ -192,6 +189,7 @@ export function ProfileSettingsView() {
       return;
     }
 
+    await setAiLanguage(language);
     await refreshProfile();
     setStatusMsg('Profile & preferences saved.');
   }
@@ -272,7 +270,7 @@ export function ProfileSettingsView() {
 
   return (
     <ScrollView
-      className="flex-1 bg-[#F4F6FB]"
+      style={{ flex: 1, backgroundColor: colors.background }}
       contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
       keyboardShouldPersistTaps="handled">
       <AnimatedSection index={0}>
@@ -285,11 +283,20 @@ export function ProfileSettingsView() {
                 router.replace('/(student)/today');
               }
             }}
-            className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white"
-            style={CARD_SHADOW}>
-            <ArrowLeft size={18} color="#0F1E36" />
+            className="h-10 w-10 items-center justify-center rounded-xl border"
+            style={[
+              CARD_SHADOW,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                shadowColor: colors.shadowColor,
+              },
+            ]}>
+            <ArrowLeft size={18} color={colors.text} />
           </SpringPressable>
-          <Text className="font-jakarta-bold text-xl text-[#0F1E36]">Profile &amp; Settings</Text>
+          <Text style={{ color: colors.text }} className="font-jakarta-bold text-xl">
+            Profile &amp; Settings
+          </Text>
         </View>
       </AnimatedSection>
 
@@ -299,53 +306,104 @@ export function ProfileSettingsView() {
           <View className="flex-row items-start justify-between">
             <View className="flex-1 pr-2">
               <Text
-                style={{ textTransform: 'capitalize' }}
-                className="font-jakarta-bold text-base text-[#0F1E36]">
+                style={{ textTransform: 'capitalize', color: colors.text }}
+                className="font-jakarta-bold text-base">
                 {displayName}
               </Text>
-              <Text className="mt-0.5 font-jakarta text-xs text-slate-500">{displayEmail}</Text>
+              <Text style={{ color: colors.textSecondary }} className="mt-0.5 font-jakarta text-xs">
+                {displayEmail}
+              </Text>
               <View className="mt-1.5 flex-row items-center gap-1.5">
-                <Phone size={12} color="#64748B" />
-                <Text className="font-jakarta text-xs text-slate-600">
+                <Phone size={12} color={colors.textSecondary} />
+                <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
                   {phone ? phone : 'No phone number added'}
                 </Text>
               </View>
             </View>
             <View
-              className={`rounded-full px-3 py-1 ${proActive ? 'bg-amber-100' : 'bg-slate-100'}`}>
+              style={{
+                backgroundColor: proActive
+                  ? isDark
+                    ? '#422006'
+                    : '#FEF3C7'
+                  : colors.inputBg,
+              }}
+              className="rounded-full px-3 py-1">
               <Text
-                className={`font-jakarta-bold text-xs ${
-                  proActive ? 'text-amber-800' : 'text-slate-700'
-                }`}>
+                style={{
+                  color: proActive ? (isDark ? '#FCD34D' : '#92400E') : colors.textSecondary,
+                }}
+                className="font-jakarta-bold text-xs">
                 {proActive ? 'Pro' : 'Free'}
               </Text>
             </View>
           </View>
 
           <SpringPressable
-            onPress={() => router.push('/(student)/billing')}
-            className="mt-3.5 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#0F1E36]">
+            onPress={() => router.push('/billing')}
+            style={{ backgroundColor: isDark ? colors.accent : '#0F1E36' }}
+            className="mt-3.5 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl">
             <Crown size={16} color="#D9A441" />
             <Text className="font-jakarta-bold text-xs text-white">
               {proActive
                 ? 'View Plan & Payment History'
-                : `Upgrade to Pro (${appSettings.proPriceEtb} ETB / month)`}
+                : `Upgrade to Pro (${appSettings.proMonthlyPriceEtb} ETB / month)`}
             </Text>
           </SpringPressable>
+        </SurfaceCard>
+      </AnimatedSection>
+
+      {/* Dark Mode Toggle Card */}
+      <AnimatedSection index={1} className="mt-4">
+        <SurfaceCard className="p-4">
+          <View className="flex-row items-center justify-between gap-3">
+            <View className="flex-1 flex-row items-center gap-3">
+              <View
+                style={{ backgroundColor: isDark ? '#1E293B' : '#EFF6FF' }}
+                className="h-10 w-10 items-center justify-center rounded-xl">
+                {isDark ? <Moon size={18} color="#FBBF24" /> : <Sun size={18} color="#2563EB" />}
+              </View>
+              <View className="flex-1">
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
+                  Dark Mode
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
+                  {isDark
+                    ? 'Night-study dark theme active (saved offline)'
+                    : 'Switch to comfortable night-study dark theme'}
+                </Text>
+              </View>
+            </View>
+            <Switch
+              value={isDark}
+              onValueChange={(next) => {
+                void setTheme(next ? 'dark' : 'light');
+              }}
+            />
+          </View>
         </SurfaceCard>
       </AnimatedSection>
 
       {/* Quick preferences */}
       <AnimatedSection index={2} className="mt-4">
         <SurfaceCard className="gap-4 p-4">
-          <Text className="font-jakarta-bold text-base text-[#0F1E36]">Quick Preferences</Text>
+          <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
+            Quick Preferences
+          </Text>
 
           <View>
-            <Text className="mb-1.5 font-jakarta-semibold text-xs uppercase text-slate-500">
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="mb-1.5 font-jakarta-semibold text-xs uppercase">
               Full Name
             </Text>
             <TextInput
-              className="min-h-[46px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-3.5 font-jakarta text-sm text-slate-900"
+              style={{
+                backgroundColor: colors.inputBg,
+                borderColor: colors.border,
+                color: colors.text,
+              }}
+              className="min-h-[46px] rounded-xl border px-3.5 font-jakarta text-sm"
               placeholder="Your full name"
               placeholderTextColor="#94A3B8"
               value={fullName}
@@ -354,11 +412,18 @@ export function ProfileSettingsView() {
           </View>
 
           <View>
-            <Text className="mb-1.5 font-jakarta-semibold text-xs uppercase text-slate-500">
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="mb-1.5 font-jakarta-semibold text-xs uppercase">
               Phone Number
             </Text>
             <TextInput
-              className="min-h-[46px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-3.5 font-jakarta text-sm text-slate-900"
+              style={{
+                backgroundColor: colors.inputBg,
+                borderColor: colors.border,
+                color: colors.text,
+              }}
+              className="min-h-[46px] rounded-xl border px-3.5 font-jakarta text-sm"
               placeholder="e.g. +251 911 000 000"
               placeholderTextColor="#94A3B8"
               keyboardType="phone-pad"
@@ -368,8 +433,33 @@ export function ProfileSettingsView() {
           </View>
 
           <View>
-            <Text className="mb-1.5 font-jakarta-semibold text-xs uppercase text-slate-500">
-              App Language
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="mb-1.5 font-jakarta-semibold text-xs uppercase">
+              School Name (Optional)
+            </Text>
+            <TextInput
+              style={{
+                backgroundColor: colors.inputBg,
+                borderColor: colors.border,
+                color: colors.text,
+              }}
+              className="min-h-[46px] rounded-xl border px-3.5 font-jakarta text-sm"
+              placeholder="e.g. Menelik II Secondary School"
+              placeholderTextColor="#94A3B8"
+              value={schoolName}
+              onChangeText={setSchoolName}
+            />
+          </View>
+
+          <View>
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="mb-1 font-jakarta-semibold text-xs uppercase">
+              AI Language: English / አማርኛ
+            </Text>
+            <Text style={{ color: colors.textSecondary }} className="mb-2 font-jakarta text-[11px]">
+              App interface stays in English; AI Tutor, Quizzes &amp; EUEE explanations use this language.
             </Text>
             <View className="flex-row gap-2">
               {(
@@ -383,15 +473,19 @@ export function ProfileSettingsView() {
                   <SpringPressable
                     key={code}
                     containerClassName="flex-1"
-                    onPress={() => setLanguage(code)}
-                    className={`flex-row items-center justify-center gap-1.5 rounded-xl border py-2.5 ${
-                      active ? 'border-[#0F1E36] bg-[#0F1E36]' : 'border-slate-200 bg-white'
-                    }`}>
+                    onPress={() => {
+                      setLanguage(code);
+                      void setAiLanguage(code);
+                    }}
+                    style={{
+                      backgroundColor: active ? colors.accent : colors.card,
+                      borderColor: active ? colors.accent : colors.border,
+                    }}
+                    className="flex-row items-center justify-center gap-1.5 rounded-xl border py-2.5">
                     {active ? <Check size={13} color="#FFFFFF" /> : null}
                     <Text
-                      className={`font-jakarta-semibold text-xs ${
-                        active ? 'text-white' : 'text-slate-700'
-                      }`}>
+                      style={{ color: active ? '#FFFFFF' : colors.text }}
+                      className="font-jakarta-semibold text-xs">
                       {label}
                     </Text>
                   </SpringPressable>
@@ -401,7 +495,9 @@ export function ProfileSettingsView() {
           </View>
 
           <View>
-            <Text className="mb-1.5 font-jakarta-semibold text-xs uppercase text-slate-500">
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="mb-1.5 font-jakarta-semibold text-xs uppercase">
               Grade (9–12 &amp; EUEE)
             </Text>
             <View className="flex-row flex-wrap gap-2">
@@ -411,14 +507,15 @@ export function ProfileSettingsView() {
                   <SpringPressable
                     key={g.id}
                     onPress={() => handleSelectGrade(g.id)}
-                    className={`flex-row items-center gap-1.5 rounded-full px-3.5 py-2 ${
-                      active ? 'bg-[#0F1E36]' : 'border border-slate-200 bg-white'
-                    }`}>
+                    style={{
+                      backgroundColor: active ? colors.accent : colors.card,
+                      borderColor: active ? colors.accent : colors.border,
+                    }}
+                    className="flex-row items-center gap-1.5 rounded-full border px-3.5 py-2">
                     {active ? <Check size={13} color="#FFFFFF" /> : null}
                     <Text
-                      className={`font-jakarta-semibold text-xs ${
-                        active ? 'text-white' : 'text-slate-700'
-                      }`}>
+                      style={{ color: active ? '#FFFFFF' : colors.text }}
+                      className="font-jakarta-semibold text-xs">
                       {g.label}
                     </Text>
                   </SpringPressable>
@@ -429,11 +526,13 @@ export function ProfileSettingsView() {
 
           <View>
             <View className="mb-1.5 flex-row items-center justify-between">
-              <Text className="font-jakarta-semibold text-xs uppercase text-slate-500">
+              <Text
+                style={{ color: colors.textSecondary }}
+                className="font-jakarta-semibold text-xs uppercase">
                 Stream
               </Text>
               {isLowerSecondary ? (
-                <Text className="font-jakarta text-[11px] text-slate-400">
+                <Text style={{ color: colors.textSecondary }} className="font-jakarta text-[11px]">
                   Grades 9–10 follow General
                 </Text>
               ) : null}
@@ -445,14 +544,15 @@ export function ProfileSettingsView() {
                   <SpringPressable
                     key={s.id}
                     onPress={() => setStream(s.id)}
-                    className={`flex-row items-center gap-1.5 rounded-full px-3.5 py-2 ${
-                      active ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                    }`}>
+                    style={{
+                      backgroundColor: active ? colors.accent : colors.card,
+                      borderColor: active ? colors.accent : colors.border,
+                    }}
+                    className="flex-row items-center gap-1.5 rounded-full border px-3.5 py-2">
                     {active ? <Check size={13} color="#FFFFFF" /> : null}
                     <Text
-                      className={`font-jakarta-semibold text-xs ${
-                        active ? 'text-white' : 'text-slate-700'
-                      }`}>
+                      style={{ color: active ? '#FFFFFF' : colors.text }}
+                      className="font-jakarta-semibold text-xs">
                       {s.label}
                     </Text>
                   </SpringPressable>
@@ -461,102 +561,56 @@ export function ProfileSettingsView() {
             </View>
           </View>
 
-          <View>
-            <Text className="mb-1.5 font-jakarta-semibold text-xs uppercase text-slate-500">
-              Daily Goal (Minutes)
-            </Text>
-            <View className="flex-row gap-2">
-              {['30', '60', '90', '120'].map((m) => {
-                const active = dailyGoal === m;
-                return (
-                  <SpringPressable
-                    key={m}
-                    containerClassName="flex-1"
-                    onPress={() => setDailyGoal(m)}
-                    className={`items-center rounded-xl border py-2.5 ${
-                      active ? 'border-[#2563EB] bg-blue-50' : 'border-slate-200 bg-white'
-                    }`}>
-                    <Text
-                      className={`font-jakarta-semibold text-xs ${
-                        active ? 'text-[#2563EB]' : 'text-slate-700'
-                      }`}>
-                      {m}m
-                    </Text>
-                  </SpringPressable>
-                );
-              })}
-            </View>
-          </View>
-
-          <View>
-            <Text className="mb-1.5 font-jakarta-semibold text-xs uppercase text-slate-500">
-              Personal Subjects
-            </Text>
-            <View className="flex-row flex-wrap gap-2">
-              {SUBJECTS.map((subj) => {
-                const active = selectedSubjects.includes(subj.id);
-                return (
-                  <SpringPressable
-                    key={subj.id}
-                    onPress={() => toggleSubject(subj.id)}
-                    className={`flex-row items-center gap-1.5 rounded-full px-3.5 py-2 ${
-                      active
-                        ? 'bg-[#2563EB]'
-                        : 'border border-slate-200 bg-[#F4F6FB]'
-                    }`}>
-                    {active ? <Check size={13} color="#FFFFFF" /> : null}
-                    <Text
-                      className={`font-jakarta-semibold text-xs ${
-                        active ? 'text-white' : 'text-slate-700'
-                      }`}>
-                      {subj.name}
-                    </Text>
-                  </SpringPressable>
-                );
-              })}
-            </View>
-          </View>
-
           <View className="flex-row items-center justify-between pt-1">
             <View className="flex-1 pr-3">
-              <Text className="font-jakarta-semibold text-sm text-[#0F1E36]">
+              <Text style={{ color: colors.text }} className="font-jakarta-semibold text-sm">
                 Weekly Championship
               </Text>
-              <Text className="font-jakarta text-xs text-slate-500">
+              <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
                 Show your name &amp; Tinat Points on the opt-in leaderboard.
               </Text>
             </View>
             <Switch value={championshipOptIn} onValueChange={setChampionshipOptIn} />
           </View>
 
-          <View className="flex-row items-center justify-between pt-1">
-            <View className="flex-1 pr-3">
-              <Text className="font-jakarta-semibold text-sm text-[#0F1E36]">
-                Daily Study Reminders
-              </Text>
-              <Text className="font-jakarta text-xs text-slate-500">
-                Playful 8:00 PM reminder when you haven&apos;t studied yet today.
-              </Text>
+          <View
+            style={{ backgroundColor: colors.inputBg, borderColor: colors.border }}
+            className="rounded-2xl border p-3.5">
+            <View className="flex-row items-center justify-between">
+              <View className="flex-1 pr-3">
+                <View className="flex-row items-center gap-1.5">
+                  <Sparkles size={14} color={colors.accent} />
+                  <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
+                    Study Reminders
+                  </Text>
+                </View>
+                <Text style={{ color: colors.textSecondary }} className="mt-0.5 font-jakarta text-xs">
+                  Playful study nudges, planner alerts &amp; streak warnings.
+                </Text>
+              </View>
+              <Switch
+                value={dailyReminders}
+                onValueChange={(val) => {
+                  setDailyReminders(val);
+                  void setDailyRemindersEnabled(val, session?.user?.id);
+                }}
+              />
             </View>
-            <Switch
-              value={dailyReminders}
-              onValueChange={(val) => {
-                setDailyReminders(val);
-                void setDailyRemindersEnabled(val);
-              }}
-            />
           </View>
 
           {statusMsg ? (
-            <View className="rounded-xl bg-[#F4F6FB] px-3.5 py-2.5">
-              <Text className="font-jakarta-medium text-xs text-slate-700">{statusMsg}</Text>
+            <View style={{ backgroundColor: colors.inputBg }} className="rounded-xl px-3.5 py-2.5">
+              <Text style={{ color: colors.text }} className="font-jakarta-medium text-xs">
+                {statusMsg}
+              </Text>
             </View>
           ) : null}
 
           <SpringPressable
             onPress={handleSavePreferences}
             disabled={saving}
-            className="min-h-[48px] items-center justify-center rounded-xl bg-[#2563EB]">
+            style={{ backgroundColor: colors.accent }}
+            className="min-h-[48px] items-center justify-center rounded-xl">
             {saving ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
@@ -572,11 +626,18 @@ export function ProfileSettingsView() {
       <AnimatedSection index={3} className="mt-4">
         <SurfaceCard className="gap-3 p-4">
           <View className="flex-row items-center gap-2">
-            <KeyRound size={17} color="#0F1E36" />
-            <Text className="font-jakarta-bold text-base text-[#0F1E36]">Change Password</Text>
+            <KeyRound size={17} color={colors.text} />
+            <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
+              Change Password
+            </Text>
           </View>
           <TextInput
-            className="min-h-[46px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-3.5 font-jakarta text-sm text-slate-900"
+            style={{
+              backgroundColor: colors.inputBg,
+              borderColor: colors.border,
+              color: colors.text,
+            }}
+            className="min-h-[46px] rounded-xl border px-3.5 font-jakarta text-sm"
             placeholder="New password (min 8 characters)"
             placeholderTextColor="#94A3B8"
             secureTextEntry
@@ -584,7 +645,12 @@ export function ProfileSettingsView() {
             onChangeText={setNewPassword}
           />
           <TextInput
-            className="min-h-[46px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-3.5 font-jakarta text-sm text-slate-900"
+            style={{
+              backgroundColor: colors.inputBg,
+              borderColor: colors.border,
+              color: colors.text,
+            }}
+            className="min-h-[46px] rounded-xl border px-3.5 font-jakarta text-sm"
             placeholder="Confirm new password"
             placeholderTextColor="#94A3B8"
             secureTextEntry
@@ -592,75 +658,169 @@ export function ProfileSettingsView() {
             onChangeText={setConfirmPassword}
           />
           {pwMsg ? (
-            <View className="rounded-xl bg-[#F4F6FB] px-3.5 py-2.5">
-              <Text className="font-jakarta text-xs text-slate-700">{pwMsg}</Text>
+            <View style={{ backgroundColor: colors.inputBg }} className="rounded-xl px-3.5 py-2.5">
+              <Text style={{ color: colors.text }} className="font-jakarta text-xs">
+                {pwMsg}
+              </Text>
             </View>
           ) : null}
           <SpringPressable
             onPress={handleChangePassword}
             disabled={pwBusy}
-            className="min-h-[46px] items-center justify-center rounded-xl border border-slate-200 bg-[#F4F6FB]">
+            style={{ backgroundColor: colors.inputBg, borderColor: colors.border }}
+            className="min-h-[46px] items-center justify-center rounded-xl border">
             {pwBusy ? (
-              <ActivityIndicator color="#0F1E36" />
+              <ActivityIndicator color={colors.text} />
             ) : (
-              <Text className="font-jakarta-bold text-xs text-[#0F1E36]">Update Password</Text>
+              <Text style={{ color: colors.text }} className="font-jakarta-bold text-xs">
+                Update Password
+              </Text>
             )}
           </SpringPressable>
         </SurfaceCard>
       </AnimatedSection>
 
-      {/* Announcements, Privacy & Logout */}
+      {/* Announcements, Admin Toggle, Privacy & Logout */}
       <AnimatedSection index={4} className="mt-4 gap-3">
+        {profile?.role === 'admin' ? (
+          <SurfaceCard className="p-4">
+            <View className="flex-row items-center justify-between gap-3">
+              <View className="flex-1">
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
+                  Admin Mode Switcher
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="mt-0.5 font-jakarta text-xs">
+                  Switch back to the Admin overview, content, and moderation tools.
+                </Text>
+              </View>
+              <SpringPressable
+                onPress={async () => {
+                  await setPreviewAsStudent(!previewAsStudent);
+                  if (previewAsStudent) {
+                    router.replace('/(admin)/overview');
+                  }
+                }}
+                className="rounded-xl bg-[#0F1E36] px-3.5 py-2.5">
+                <Text className="font-jakarta-bold text-xs text-[#D9A441]">
+                  {previewAsStudent ? 'Back to Admin' : 'Admin View'}
+                </Text>
+              </SpringPressable>
+            </View>
+          </SurfaceCard>
+        ) : null}
+
+        {appSettings.referralsEnabled ? (
+          <SpringPressable
+            onPress={() => router.push('/invite')}
+            className="flex-row items-center gap-3 rounded-[18px] border p-4"
+            style={[
+              CARD_SHADOW,
+              {
+                backgroundColor: isDark ? '#0E2421' : '#ECFDF5',
+                borderColor: isDark ? '#145347' : '#A7F3D0',
+                shadowColor: colors.shadowColor,
+              },
+            ]}>
+            <View
+              style={{ backgroundColor: isDark ? '#134E4A' : '#D1FAE5' }}
+              className="h-10 w-10 items-center justify-center rounded-xl">
+              <Gift size={20} color={isDark ? '#34D399' : '#059669'} />
+            </View>
+            <View className="flex-1">
+              <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
+                Invite &amp; Earn ({appSettings.referralRewardEtb} ETB)
+              </Text>
+              <Text
+                style={{ color: isDark ? '#6EE7B7' : '#064E3B' }}
+                className="font-jakarta text-xs">
+                Invite friends to earn Free Tinat Pro
+              </Text>
+            </View>
+            <ChevronRight size={18} color={isDark ? '#34D399' : '#059669'} />
+          </SpringPressable>
+        ) : null}
+
         <SpringPressable
           onPress={() => router.push('/(student)/notifications')}
-          className="flex-row items-center gap-3 rounded-[18px] border border-slate-200 bg-white p-4"
-          style={CARD_SHADOW}>
-          <View className="h-10 w-10 items-center justify-center rounded-xl bg-amber-50">
+          className="flex-row items-center gap-3 rounded-[18px] border p-4"
+          style={[
+            CARD_SHADOW,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+              shadowColor: colors.shadowColor,
+            },
+          ]}>
+          <View
+            style={{ backgroundColor: isDark ? '#451A03' : '#FFFBEB' }}
+            className="h-10 w-10 items-center justify-center rounded-xl">
             <Bell size={20} color="#D9A441" />
           </View>
           <View className="flex-1">
-            <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
+            <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
               Announcements &amp; Updates
             </Text>
-            <Text className="font-jakarta text-xs text-slate-500">
+            <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
               Official updates and tutorials from Tinat Pro
             </Text>
           </View>
-          <ChevronRight size={18} color="#2563EB" />
+          <ChevronRight size={18} color={colors.accent} />
         </SpringPressable>
 
         <SpringPressable
           onPress={() => void handleOpenSupport()}
-          className="flex-row items-center gap-3 rounded-[18px] border border-slate-200 bg-white p-4"
-          style={CARD_SHADOW}>
-          <View className="h-10 w-10 items-center justify-center rounded-xl bg-blue-50">
-            <MessageCircle size={20} color="#2563EB" />
+          className="flex-row items-center gap-3 rounded-[18px] border p-4"
+          style={[
+            CARD_SHADOW,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+              shadowColor: colors.shadowColor,
+            },
+          ]}>
+          <View
+            style={{ backgroundColor: isDark ? '#172554' : '#EFF6FF' }}
+            className="h-10 w-10 items-center justify-center rounded-xl">
+            <MessageCircle size={20} color={colors.accent} />
           </View>
           <View className="flex-1">
-            <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
+            <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
               Help &amp; Support (@temex28)
             </Text>
-            <Text className="font-jakarta text-xs text-slate-500">
+            <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
               Message Tinat Pro support directly on Telegram
             </Text>
           </View>
-          <ChevronRight size={18} color="#2563EB" />
+          <ChevronRight size={18} color={colors.accent} />
         </SpringPressable>
 
         <SurfaceCard className="p-4">
           <View className="flex-row items-center gap-2">
             <ShieldCheck size={18} color="#16A34A" />
-            <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
+            <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
               Privacy &amp; your data
             </Text>
           </View>
-          <Text className="mt-1 font-jakarta text-xs leading-4 text-slate-500">
+          <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-xs leading-4">
             Your private notes and receipts are encrypted and visible only to you.
           </Text>
           <SpringPressable
+            onPress={() => setShowPrivacyModal(true)}
+            style={{ backgroundColor: colors.inputBg, borderColor: colors.border }}
+            className="mt-3 flex-row items-center justify-between rounded-xl border px-3.5 py-2.5">
+            <View className="flex-row items-center gap-2">
+              <FileText size={15} color={colors.accent} />
+              <Text style={{ color: colors.text }} className="font-jakarta-semibold text-xs">
+                Privacy Policy &amp; Terms of Use
+              </Text>
+            </View>
+            <ChevronRight size={15} color={colors.accent} />
+          </SpringPressable>
+          <SpringPressable
             onPress={handleRequestDeletion}
-            className="mt-3 self-start rounded-xl border border-slate-200 px-3 py-2">
-            <Text className="font-jakarta-semibold text-xs text-slate-700">
+            style={{ borderColor: colors.border }}
+            className="mt-2.5 self-start rounded-xl border px-3 py-2">
+            <Text style={{ color: colors.textSecondary }} className="font-jakarta-semibold text-xs">
               {profile?.deletion_requested_at
                 ? 'Deletion request submitted'
                 : 'Request account & data deletion'}
@@ -670,11 +830,100 @@ export function ProfileSettingsView() {
 
         <SpringPressable
           onPress={() => void handleLogout()}
-          className="mt-1 min-h-[48px] flex-row items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50">
-          <LogOut size={18} color="#DC2626" />
-          <Text className="font-jakarta-semibold text-sm text-red-700">Log out</Text>
+          style={{
+            backgroundColor: isDark ? '#450A0A' : '#FEF2F2',
+            borderColor: isDark ? '#7F1D1D' : '#FECACA',
+          }}
+          className="mt-1 min-h-[48px] flex-row items-center justify-center gap-2 rounded-xl border">
+          <LogOut size={18} color={isDark ? '#FCA5A5' : '#DC2626'} />
+          <Text
+            style={{ color: isDark ? '#FCA5A5' : '#B91C1C' }}
+            className="font-jakarta-semibold text-sm">
+            Log out
+          </Text>
         </SpringPressable>
       </AnimatedSection>
+
+      <Modal
+        visible={showPrivacyModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowPrivacyModal(false)}>
+        <View className="flex-1 justify-end bg-black/50">
+          <View
+            style={{ backgroundColor: colors.card }}
+            className="max-h-[82%] rounded-t-3xl p-5">
+            <View
+              style={{ borderBottomColor: colors.border }}
+              className="flex-row items-center justify-between border-b pb-3">
+              <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                Privacy Policy &amp; Terms of Use
+              </Text>
+              <SpringPressable
+                onPress={() => setShowPrivacyModal(false)}
+                style={{ backgroundColor: colors.inputBg }}
+                className="h-8 w-8 items-center justify-center rounded-full">
+                <X size={16} color={colors.text} />
+              </SpringPressable>
+            </View>
+
+            <ScrollView
+              className="mt-3"
+              contentContainerStyle={{ gap: 12, paddingBottom: 20 }}>
+              <View>
+                <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs uppercase">
+                  1. Student Data &amp; Zero Selling
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-xs leading-5">
+                  Your name, email, phone number, school name, study planner, and mistake bank are
+                  used strictly to power your learning experience inside Tinat Pro. We never sell,
+                  rent, or share your personal information with third-party advertisers.
+                </Text>
+              </View>
+
+              <View>
+                <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs uppercase">
+                  2. Telebirr &amp; CBE Birr Payment Receipts
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-xs leading-5">
+                  Transaction references and receipt screenshots uploaded during Pro upgrades are
+                  stored privately and reviewed solely by Tinat Pro administrators to verify your
+                  payment. Other students cannot view your receipts.
+                </Text>
+              </View>
+
+              <View>
+                <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs uppercase">
+                  3. AI Tutor &amp; Snap &amp; Solve Queries
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-xs leading-5">
+                  Text questions and cropped study photos sent to Tinat AI are processed securely to
+                  generate educational explanations in English or Amharic. Please avoid uploading
+                  sensitive personal documents or ID cards.
+                </Text>
+              </View>
+
+              <View>
+                <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs uppercase">
+                  4. Community Study Chat &amp; Account Deletion
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-xs leading-5">
+                  Be respectful in subject Study Chat channels. Spam or abusive content is removed by
+                  administrators. You may delete your own messages anytime or request full account
+                  and data deletion right from Profile &amp; Settings.
+                </Text>
+              </View>
+            </ScrollView>
+
+            <SpringPressable
+              onPress={() => setShowPrivacyModal(false)}
+              style={{ backgroundColor: colors.accent }}
+              className="mt-2 min-h-[46px] items-center justify-center rounded-xl">
+              <Text className="font-jakarta-bold text-sm text-white">Close</Text>
+            </SpringPressable>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }

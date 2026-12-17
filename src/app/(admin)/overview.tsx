@@ -35,7 +35,7 @@ export default function AdminOverviewScreen() {
             .select('*', { count: 'exact', head: true })
             .eq('role', 'student'),
           supabase
-            .from('payments')
+            .from('payment_requests')
             .select('*', { count: 'exact', head: true })
             .eq('status', 'pending'),
           supabase
@@ -50,7 +50,7 @@ export default function AdminOverviewScreen() {
           supabase
             .from('app_settings')
             .select('daily_ai_budget')
-            .eq('id', 'global')
+            .eq('id', 1)
             .maybeSingle(),
           supabase
             .from('audit_logs')

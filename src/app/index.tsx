@@ -1,17 +1,25 @@
 import { Redirect } from 'expo-router';
-import { ActivityIndicator, Text, View } from 'react-native';
+import { BootFallbackView } from '@/components/BootFallbackView';
 import { useApp } from '@/providers/AppProvider';
 
 export default function EntryGate() {
-  const { loading, session, profile, previewAsStudent } = useApp();
+  const {
+    loading,
+    profileLoading,
+    session,
+    profile,
+    previewAsStudent,
+    forceUnblockLoading,
+    signOut,
+  } = useApp();
 
   if (loading) {
     return (
-      <View className="flex-1 items-center justify-center bg-[#0F1E36] px-6">
-        <Text className="text-3xl font-bold text-white">Tinat · ጥናት</Text>
-        <Text className="mt-2 text-sm text-slate-300">Loading your learning space...</Text>
-        <ActivityIndicator className="mt-6" size="large" color="#D9A441" />
-      </View>
+      <BootFallbackView
+        statusText="Checking session..."
+        onContinueAnyway={forceUnblockLoading}
+        onSignOut={() => void signOut()}
+      />
     );
   }
 
@@ -19,8 +27,28 @@ export default function EntryGate() {
     return <Redirect href="/(auth)/sign-in" />;
   }
 
+  if (session && profileLoading && !profile) {
+    return (
+      <BootFallbackView
+        statusText="Loading profile..."
+        onContinueAnyway={forceUnblockLoading}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
+
   if (profile?.role === 'admin' && !previewAsStudent) {
     return <Redirect href="/(admin)/overview" />;
+  }
+
+  const needsOnboarding =
+    profile &&
+    (profile?.role ?? 'student') === 'student' &&
+    (!profile?.grade || !profile?.stream) &&
+    !profile?.onboarding_completed;
+
+  if (needsOnboarding) {
+    return <Redirect href="/(student)/onboarding" />;
   }
 
   return <Redirect href="/(student)/today" />;

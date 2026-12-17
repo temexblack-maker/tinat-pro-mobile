@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { registerPendingReferral, storePendingReferralCode } from '@/lib/referrals';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 export default function SignUpScreen() {
@@ -19,6 +20,7 @@ export default function SignUpScreen() {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [referralCode, setReferralCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -44,36 +46,65 @@ export default function SignUpScreen() {
 
     setBusy(true);
     setMessage('');
-    const { data, error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        data: {
-          full_name: cleanName,
-          phone: cleanPhone,
-        },
-      },
-    });
-
-    if (error) {
-      setBusy(false);
-      setMessage(error.message);
-      return;
+    const cleanReferral = referralCode.trim().toUpperCase();
+    if (cleanReferral) {
+      await storePendingReferralCode(cleanReferral);
     }
 
-    if (data.session?.user) {
-      await supabase
-        .from('profiles')
-        .update({
-          full_name: cleanName,
-          nickname: cleanName,
-        })
-        .eq('id', data.session.user.id);
+    try {
+      const { data, error } = await Promise.race([
+        supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: {
+              full_name: cleanName,
+              phone: cleanPhone,
+            },
+          },
+        }),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 12_000);
+        }),
+      ]);
+
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+
+      if (data.session?.user) {
+        // Persist profile & referral code asynchronously without hanging signup navigation
+        void Promise.resolve(
+          supabase.from('profiles').upsert(
+            {
+              id: data.session.user.id,
+              email: email.trim(),
+              full_name: cleanName,
+              nickname: cleanName,
+              role: 'student',
+            },
+            { onConflict: 'id' }
+          )
+        ).catch(() => {});
+        if (cleanReferral) {
+          void registerPendingReferral(data.session.user.id, cleanReferral);
+        }
+        router.replace('/');
+      } else {
+        setMessage('Account created! Check your email to confirm, then sign in.');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'AUTH_TIMEOUT' || msg.toLowerCase().includes('network')) {
+        setMessage(
+          'Slow internet connection — check your mobile data and tap Create account again.'
+        );
+      } else {
+        setMessage(msg || 'Unable to create account right now.');
+      }
+    } finally {
       setBusy(false);
-      router.replace('/');
-    } else {
-      setBusy(false);
-      setMessage('Account created! Check your email to confirm, then sign in.');
     }
   }
 
@@ -142,6 +173,20 @@ export default function SignUpScreen() {
                 secureTextEntry
                 value={password}
                 onChangeText={setPassword}
+              />
+            </View>
+
+            <View>
+              <Text className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Referral Code (Optional)
+              </Text>
+              <TextInput
+                className="min-h-[48px] rounded-xl border border-slate-200 bg-white px-4 text-base uppercase tracking-wider text-slate-900"
+                placeholder="Enter friend's code (optional)"
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="characters"
+                value={referralCode}
+                onChangeText={setReferralCode}
               />
             </View>
 

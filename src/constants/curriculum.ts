@@ -144,6 +144,7 @@ export function formatSubjectLabel(subject?: string | null): string {
 
 /** Display-friendly grade label without raw database slugs. */
 export function formatGradeLabel(grade?: string | null): string {
+  if (grade === 'top_scorers') return 'Top Scorers';
   const norm = normalizeGradeValue(grade);
   if (norm === 'exam_prep') return 'EUEE Prep';
   if (norm) return `Grade ${norm}`;

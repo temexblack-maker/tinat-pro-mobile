@@ -1,20 +1,49 @@
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
+const DEFAULT_EDGE_TIMEOUT_MS = 15_000;
+
 export async function invokeEdgeFunction<TResponse>(
   functionName: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options?: { timeoutMs?: number }
 ): Promise<TResponse> {
   if (!isSupabaseConfigured) {
     throw new Error('Supabase environment variables are not configured.');
   }
 
-  const { data, error } = await supabase.functions.invoke<TResponse & { error?: string }>(
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_EDGE_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const invokePromise = supabase.functions.invoke<TResponse & { error?: string }>(
     functionName,
-    { body }
+    {
+      body,
+      signal: controller.signal,
+    }
   );
 
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timerId = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Connection slow — request timed out after 15s.'));
+    }, timeoutMs);
+  });
+
+  let data: (TResponse & { error?: string }) | null = null;
+  let error: unknown = null;
+
+  try {
+    const res = await Promise.race([invokePromise, timeoutPromise]);
+    data = res.data;
+    error = res.error;
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+
   if (error) {
-    let detailedMessage = error.message || `Function ${functionName} failed.`;
+    let detailedMessage =
+      error instanceof Error ? error.message : `Function ${functionName} failed.`;
     const context = (error as { context?: Response }).context;
     if (context && typeof context.text === 'function') {
       try {

@@ -1,15 +1,18 @@
 import { addisTodayKey, normalizeTaskDedupeKey } from '@/constants/curriculum';
 import { enqueueSyncMutation, generateUuid, getOfflineDb } from '@/lib/offline-db';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { syncDailyStudyReminders } from '@/lib/study-reminders';
 import type {
   Flashcard,
   FocusSession,
   GradeLevel,
   LearningContent,
+  MistakeBankItem,
   PracticeQuestion,
   StudyNote,
   StudyStream,
   StudyTask,
+  TopicMasteryItem,
 } from '@/types/database';
 
 export interface LocalMaterial extends Omit<LearningContent, 'review_status' | 'deleted_at'> {
@@ -200,6 +203,7 @@ interface TaskDbRow {
   title: string;
   subject: string | null;
   scheduled_date: string;
+  scheduled_time: string | null;
   duration_minutes: number;
   source: 'manual' | 'ai_suggested' | 'wrong_answer';
   completed: number;
@@ -217,7 +221,7 @@ export async function listStudyTasks(userId: string): Promise<StudyTask[]> {
   const rows = await db.getAllAsync<TaskDbRow>(
     `SELECT * FROM study_tasks
      WHERE user_id = ? AND deleted_at IS NULL
-     ORDER BY scheduled_date ASC, completed DESC, updated_at DESC`,
+     ORDER BY scheduled_date ASC, COALESCE(scheduled_time, '23:59') ASC, completed ASC, updated_at DESC`,
     userId
   );
   const seen = new Set<string>();
@@ -236,6 +240,7 @@ export async function createStudyTask(params: {
   title: string;
   subject: string | null;
   scheduledDate: string;
+  scheduledTime?: string | null;
   durationMinutes: number;
   source?: 'manual' | 'ai_suggested' | 'wrong_answer';
 }): Promise<StudyTask> {
@@ -247,6 +252,7 @@ export async function createStudyTask(params: {
     title: params.title.trim(),
     subject: params.subject,
     scheduled_date: params.scheduledDate,
+    scheduled_time: params.scheduledTime ?? null,
     duration_minutes: params.durationMinutes,
     source: params.source ?? 'manual',
     completed: false,
@@ -256,19 +262,66 @@ export async function createStudyTask(params: {
   };
 
   await db.runAsync(
-    `INSERT INTO study_tasks (id, user_id, title, subject, scheduled_date, duration_minutes, source, completed, completed_at, updated_at, deleted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL)`,
+    `INSERT INTO study_tasks (id, user_id, title, subject, scheduled_date, scheduled_time, duration_minutes, source, completed, completed_at, updated_at, deleted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL)`,
     task.id,
     task.user_id,
     task.title,
     task.subject,
     task.scheduled_date,
+    task.scheduled_time ?? null,
     task.duration_minutes,
     task.source,
     task.updated_at
   );
   await enqueueSyncMutation('study_tasks', task.id, 'upsert', { ...task });
   return task;
+}
+
+export async function updateStudyTask(params: {
+  userId: string;
+  taskId: string;
+  title: string;
+  subject: string | null;
+  scheduledDate: string;
+  scheduledTime?: string | null;
+  durationMinutes: number;
+}): Promise<void> {
+  const db = await getOfflineDb();
+  const existing = await db.getFirstAsync<TaskDbRow>(
+    'SELECT * FROM study_tasks WHERE id = ? AND user_id = ?',
+    params.taskId,
+    params.userId
+  );
+  if (!existing) return;
+
+  const now = new Date().toISOString();
+  const cleanTitle = params.title.trim();
+  const nextTime = params.scheduledTime ?? null;
+
+  await db.runAsync(
+    `UPDATE study_tasks
+     SET title = ?, subject = ?, scheduled_date = ?, scheduled_time = ?, duration_minutes = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?`,
+    cleanTitle,
+    params.subject,
+    params.scheduledDate,
+    nextTime,
+    params.durationMinutes,
+    now,
+    params.taskId,
+    params.userId
+  );
+
+  await enqueueSyncMutation('study_tasks', params.taskId, 'upsert', {
+    ...mapTask(existing),
+    title: cleanTitle,
+    subject: params.subject,
+    scheduled_date: params.scheduledDate,
+    scheduled_time: nextTime,
+    duration_minutes: params.durationMinutes,
+    updated_at: now,
+  });
 }
 
 export async function toggleStudyTask(userId: string, taskId: string): Promise<void> {
@@ -604,6 +657,171 @@ export async function reviewFlashcard(
 }
 
 // ----------------------------------------------------------------------------
+// MISTAKE BANK (Personal wrong-answer flashcards)
+// ----------------------------------------------------------------------------
+
+interface MistakeDbRow {
+  id: string;
+  user_id: string;
+  subject: string;
+  question: string;
+  options_json: string;
+  correct_index: number;
+  user_wrong_index: number;
+  explanation: string;
+  mastered: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+function mapMistake(row: MistakeDbRow): MistakeBankItem {
+  let options: string[] = [];
+  try {
+    options = JSON.parse(row.options_json) as string[];
+  } catch {
+    options = [];
+  }
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    subject: row.subject,
+    question: row.question,
+    options,
+    correct_index: row.correct_index,
+    user_wrong_index: row.user_wrong_index,
+    explanation: row.explanation,
+    mastered: row.mastered === 1,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    deleted_at: row.deleted_at,
+  };
+}
+
+export async function listMistakeBank(userId: string): Promise<MistakeBankItem[]> {
+  const db = await getOfflineDb();
+  const rows = await db.getAllAsync<MistakeDbRow>(
+    `SELECT * FROM mistake_bank
+     WHERE user_id = ? AND mastered = 0 AND deleted_at IS NULL
+     ORDER BY updated_at DESC`,
+    userId
+  );
+  return rows.map(mapMistake);
+}
+
+export async function saveMistakeToBank(params: {
+  userId: string;
+  subject: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  userWrongIndex: number;
+  explanation: string;
+}): Promise<MistakeBankItem> {
+  const db = await getOfflineDb();
+  const now = new Date().toISOString();
+  const cleanQuestion = params.question.trim();
+
+  const existing = await db.getFirstAsync<MistakeDbRow>(
+    `SELECT * FROM mistake_bank
+     WHERE user_id = ? AND LOWER(TRIM(question)) = LOWER(TRIM(?)) AND deleted_at IS NULL`,
+    params.userId,
+    cleanQuestion
+  );
+
+  const item: MistakeBankItem = {
+    id: existing?.id ?? generateUuid(),
+    user_id: params.userId,
+    subject: params.subject,
+    question: cleanQuestion,
+    options: params.options,
+    correct_index: params.correctIndex,
+    user_wrong_index: params.userWrongIndex,
+    explanation: params.explanation.trim(),
+    mastered: false,
+    created_at: existing?.created_at ?? now,
+    updated_at: now,
+    deleted_at: null,
+  };
+
+  await db.runAsync(
+    `INSERT INTO mistake_bank (id, user_id, subject, question, options_json, correct_index, user_wrong_index, explanation, mastered, created_at, updated_at, deleted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)
+     ON CONFLICT(id) DO UPDATE SET
+       subject = excluded.subject,
+       options_json = excluded.options_json,
+       correct_index = excluded.correct_index,
+       user_wrong_index = excluded.user_wrong_index,
+       explanation = excluded.explanation,
+       mastered = 0,
+       updated_at = excluded.updated_at,
+       deleted_at = NULL`,
+    item.id,
+    item.user_id,
+    item.subject,
+    item.question,
+    JSON.stringify(item.options),
+    item.correct_index,
+    item.user_wrong_index,
+    item.explanation,
+    item.created_at ?? now,
+    item.updated_at
+  );
+
+  await enqueueSyncMutation('mistake_bank', item.id, 'upsert', {
+    id: item.id,
+    user_id: item.user_id,
+    subject: item.subject,
+    question: item.question,
+    options: item.options,
+    correct_index: item.correct_index,
+    user_wrong_index: item.user_wrong_index,
+    explanation: item.explanation,
+    mastered: false,
+    created_at: item.created_at ?? now,
+    updated_at: item.updated_at,
+    deleted_at: null,
+  });
+
+  return item;
+}
+
+export async function markMistakeMastered(userId: string, mistakeId: string): Promise<void> {
+  const db = await getOfflineDb();
+  const existing = await db.getFirstAsync<MistakeDbRow>(
+    'SELECT * FROM mistake_bank WHERE id = ? AND user_id = ?',
+    mistakeId,
+    userId
+  );
+  if (!existing) return;
+
+  const now = new Date().toISOString();
+  await db.runAsync(
+    'UPDATE mistake_bank SET mastered = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+    now,
+    now,
+    mistakeId,
+    userId
+  );
+
+  const mapped = mapMistake(existing);
+  await enqueueSyncMutation('mistake_bank', mistakeId, 'upsert', {
+    id: mapped.id,
+    user_id: mapped.user_id,
+    subject: mapped.subject,
+    question: mapped.question,
+    options: mapped.options,
+    correct_index: mapped.correct_index,
+    user_wrong_index: mapped.user_wrong_index,
+    explanation: mapped.explanation,
+    mastered: true,
+    created_at: mapped.created_at ?? now,
+    updated_at: now,
+    deleted_at: now,
+  });
+}
+
+// ----------------------------------------------------------------------------
 // FOCUS SESSIONS (POMODORO LOGGING)
 // ----------------------------------------------------------------------------
 
@@ -771,6 +989,8 @@ interface QuestionDbRow {
   subject: string;
   grade: GradeLevel;
   topic: string;
+  chapter: string | null;
+  exam_year: number | null;
   question: string;
   options_json: string;
   correct_index: number;
@@ -808,6 +1028,8 @@ export async function listPracticeQuestions(filters?: {
     subject: r.subject,
     grade: r.grade,
     topic: r.topic,
+    chapter: r.chapter ?? null,
+    exam_year: r.exam_year ?? null,
     question: r.question,
     options: JSON.parse(r.options_json) as string[],
     correct_index: r.correct_index,
@@ -857,29 +1079,6 @@ export async function recordPracticeAttempt(params: {
   );
   await enqueueSyncMutation('practice_attempts', attempt.id, 'upsert', attempt);
   void syncDailyStudyReminders({ completedToday: true });
-
-  // Incorrect answers create a revision task in the student's study planner (deduplicated per day)
-  if (!params.isCorrect) {
-    const revisionTitle = `Revise ${params.topic} (${params.subject})`;
-    const todayKey = addisTodayKey();
-    const existing = await db.getFirstAsync<{ id: string }>(
-      `SELECT id FROM study_tasks
-       WHERE user_id = ? AND scheduled_date = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND deleted_at IS NULL`,
-      params.userId,
-      todayKey,
-      revisionTitle
-    );
-    if (!existing) {
-      await createStudyTask({
-        userId: params.userId,
-        title: revisionTitle,
-        subject: params.subject,
-        scheduledDate: todayKey,
-        durationMinutes: 25,
-        source: 'wrong_answer',
-      });
-    }
-  }
 }
 
 export interface SubjectProgress {
@@ -937,10 +1136,9 @@ export async function getDashboardStats(userId: string): Promise<DashboardStats>
     ),
     listFocusSessions(userId, 5),
     db.getFirstAsync<{ count: number }>(
-      `SELECT COUNT(*) as count FROM flashcards
-       WHERE user_id = ? AND deleted_at IS NULL AND due_at <= ?`,
-      userId,
-      nowIso
+      `SELECT COUNT(*) as count FROM mistake_bank
+       WHERE user_id = ? AND mastered = 0 AND deleted_at IS NULL`,
+      userId
     ),
     db.getFirstAsync<{ total: number; correct: number }>(
       `SELECT COUNT(*) as total, COALESCE(SUM(is_correct), 0) as correct
@@ -1027,4 +1225,141 @@ export async function getDashboardStats(userId: string): Promise<DashboardStats>
     recentFocus,
     todayTasks,
   };
+}
+
+export interface WeakestTopicSummary {
+  subject: string;
+  topic: string;
+  correctCount: number;
+  totalCount: number;
+  accuracyPercent: number;
+}
+
+export async function recordTopicMastery(params: {
+  userId: string;
+  subject: string;
+  topic: string;
+  isCorrect: boolean;
+}): Promise<void> {
+  const cleanSubject = (params.subject || 'general').trim().toLowerCase();
+  const cleanTopic = (params.topic || 'Core Concepts').trim().slice(0, 80);
+  if (!cleanTopic) return;
+
+  const db = await getOfflineDb();
+  const now = new Date().toISOString();
+  const existing = await db.getFirstAsync<{
+    id: string;
+    correct_count: number;
+    total_count: number;
+  }>(
+    'SELECT id, correct_count, total_count FROM topic_mastery WHERE user_id = ? AND subject = ? AND topic = ?',
+    params.userId,
+    cleanSubject,
+    cleanTopic
+  );
+
+  const nextCorrect = (existing?.correct_count ?? 0) + (params.isCorrect ? 1 : 0);
+  const nextTotal = (existing?.total_count ?? 0) + 1;
+  const recordId = existing?.id ?? generateUuid();
+
+  await db.runAsync(
+    `INSERT INTO topic_mastery (id, user_id, subject, topic, correct_count, total_count, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, subject, topic) DO UPDATE SET
+       correct_count = excluded.correct_count,
+       total_count = excluded.total_count,
+       updated_at = excluded.updated_at`,
+    recordId,
+    params.userId,
+    cleanSubject,
+    cleanTopic,
+    nextCorrect,
+    nextTotal,
+    now
+  );
+
+  if (isSupabaseConfigured) {
+    void Promise.resolve(
+      supabase.from('topic_mastery').upsert(
+        {
+          user_id: params.userId,
+          subject: cleanSubject,
+          topic: cleanTopic,
+          correct_count: nextCorrect,
+          total_count: nextTotal,
+          updated_at: now,
+        },
+        { onConflict: 'user_id,subject,topic' }
+      )
+    ).catch(() => {});
+  }
+}
+
+export async function getWeakestTopic(
+  userId: string,
+  isOnline = true
+): Promise<WeakestTopicSummary | null> {
+  const db = await getOfflineDb();
+
+  if (isOnline && isSupabaseConfigured) {
+    try {
+      const { data } = await supabase
+        .from('topic_mastery')
+        .select('*')
+        .eq('user_id', userId)
+        .limit(80);
+      for (const row of (data ?? []) as TopicMasteryItem[]) {
+        await db
+          .runAsync(
+            `INSERT INTO topic_mastery (id, user_id, subject, topic, correct_count, total_count, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, subject, topic) DO UPDATE SET
+               correct_count = MAX(topic_mastery.correct_count, excluded.correct_count),
+               total_count = MAX(topic_mastery.total_count, excluded.total_count),
+               updated_at = excluded.updated_at`,
+            row.id ?? generateUuid(),
+            userId,
+            row.subject,
+            row.topic,
+            row.correct_count,
+            row.total_count,
+            row.updated_at ?? new Date().toISOString()
+          )
+          .catch(() => {});
+      }
+    } catch {
+      // Fall back to local SQLite
+    }
+  }
+
+  const rows = await db.getAllAsync<{
+    subject: string;
+    topic: string;
+    correct_count: number;
+    total_count: number;
+  }>(
+    'SELECT subject, topic, correct_count, total_count FROM topic_mastery WHERE user_id = ? AND total_count >= 1',
+    userId
+  );
+
+  if (rows.length === 0) return null;
+
+  let weakest: WeakestTopicSummary | null = null;
+  for (const r of rows) {
+    const pct = Math.round((r.correct_count / Math.max(1, r.total_count)) * 100);
+    if (
+      !weakest ||
+      pct < weakest.accuracyPercent ||
+      (pct === weakest.accuracyPercent && r.total_count > weakest.totalCount)
+    ) {
+      weakest = {
+        subject: r.subject,
+        topic: r.topic,
+        correctCount: r.correct_count,
+        totalCount: r.total_count,
+        accuracyPercent: pct,
+      };
+    }
+  }
+  return weakest;
 }

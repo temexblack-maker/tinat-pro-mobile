@@ -10,6 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { CARD_SHADOW } from '@/constants/theme';
+import { useAppTheme } from '@/providers/ThemeProvider';
 
 const AnimatedSvgCircle = Animated.createAnimatedComponent(Circle);
 
@@ -82,17 +83,26 @@ export function AnimatedSection({
   );
 }
 
-/** Standard elevated white surface card matching Tinat Pro's surface hierarchy. */
+/** Standard elevated surface card matching Tinat Pro's light & dark surface hierarchy. */
 export function SurfaceCard({
   children,
   className = '',
   style,
   ...rest
 }: ViewProps & { className?: string }) {
+  const { colors } = useAppTheme();
   return (
     <View
-      className={`rounded-[18px] border border-slate-200 bg-white ${className}`}
-      style={[CARD_SHADOW, style]}
+      className={`rounded-[18px] border ${className}`}
+      style={[
+        CARD_SHADOW,
+        {
+          backgroundColor: colors.card,
+          borderColor: colors.border,
+          shadowColor: colors.shadowColor,
+        },
+        style,
+      ]}
       {...rest}>
       {children}
     </View>
@@ -103,7 +113,7 @@ export function SurfaceCard({
 export function AnimatedProgressBar({
   percent,
   color = '#2563EB',
-  trackColor = '#E2E8F0',
+  trackColor,
   height = 6,
   style,
 }: {
@@ -113,6 +123,8 @@ export function AnimatedProgressBar({
   height?: number;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { isDark } = useAppTheme();
+  const resolvedTrack = trackColor ?? (isDark ? '#283548' : '#E2E8F0');
   const clamped = Math.max(0, Math.min(100, percent));
   const progress = useSharedValue(clamped);
 
@@ -129,7 +141,7 @@ export function AnimatedProgressBar({
       style={[
         {
           height,
-          backgroundColor: trackColor,
+          backgroundColor: resolvedTrack,
           borderRadius: 999,
           overflow: 'hidden',
           width: '100%',

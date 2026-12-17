@@ -7,11 +7,13 @@ import { FlashcardsTab } from '@/components/workspace/FlashcardsTab';
 import { NotesTab } from '@/components/workspace/NotesTab';
 import { PlannerTab } from '@/components/workspace/PlannerTab';
 import { CARD_SHADOW } from '@/constants/theme';
+import { useAppTheme } from '@/providers/ThemeProvider';
 
 type WorkspaceTab = 'planner' | 'notes' | 'flashcards';
 
 export default function WorkspaceScreen() {
   const params = useLocalSearchParams<{ tab?: string }>();
+  const { colors } = useAppTheme();
   const [tab, setTab] = useState<WorkspaceTab>('planner');
 
   useEffect(() => {
@@ -22,12 +24,14 @@ export default function WorkspaceScreen() {
 
   return (
     <ScrollView
-      className="flex-1 bg-[#F4F6FB]"
+      style={{ flex: 1, backgroundColor: colors.background }}
       contentContainerStyle={{ padding: 16, paddingBottom: 36 }}
       keyboardShouldPersistTaps="handled">
       <AnimatedSection index={0}>
-        <Text className="font-jakarta-bold text-2xl text-[#0F1E36]">Study Workspace</Text>
-        <Text className="mt-1 font-jakarta text-sm text-slate-500">
+        <Text style={{ color: colors.text }} className="font-jakarta-bold text-2xl">
+          Study Workspace
+        </Text>
+        <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-sm">
           Offline-first planner, private notes &amp; spaced-repetition cards.
         </Text>
       </AnimatedSection>
@@ -48,19 +52,21 @@ export default function WorkspaceScreen() {
                 containerClassName="flex-1"
                 onPress={() => setTab(key)}
                 style={[
-                  { minHeight: 52, paddingVertical: 12, gap: 8 },
+                  {
+                    minHeight: 52,
+                    paddingVertical: 12,
+                    gap: 8,
+                    backgroundColor: active ? colors.accent : colors.card,
+                    borderColor: active ? colors.accent : colors.border,
+                    shadowColor: colors.shadowColor,
+                  },
                   active ? CARD_SHADOW : undefined,
                 ]}
-                className={`items-center justify-center rounded-2xl border px-2 ${
-                  active
-                    ? 'border-[#0F1E36] bg-[#0F1E36]'
-                    : 'border-slate-200 bg-white'
-                }`}>
+                className="items-center justify-center rounded-2xl border px-2">
                 <Icon size={18} color={active ? '#FFFFFF' : accent} />
                 <Text
-                  className={`font-jakarta-bold text-xs ${
-                    active ? 'text-white' : 'text-[#0F1E36]'
-                  }`}>
+                  style={{ color: active ? '#FFFFFF' : colors.text }}
+                  className="font-jakarta-bold text-xs">
                   {label}
                 </Text>
               </SpringPressable>

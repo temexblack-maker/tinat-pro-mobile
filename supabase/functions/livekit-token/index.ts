@@ -74,8 +74,12 @@ Deno.serve(async (req) => {
 
     const dayKey = addisDayKey();
     const [{ data: profile }, { data: settings }, { data: quota }] = await Promise.all([
-      adminClient.from('profiles').select('nickname, tier').eq('id', user.id).single(),
-      adminClient.from('app_settings').select('plans').eq('id', 'global').single(),
+      adminClient
+        .from('profiles')
+        .select('nickname, full_name, tier, is_pro, pro_expires_at')
+        .eq('id', user.id)
+        .maybeSingle(),
+      adminClient.from('app_settings').select('plans').limit(1).maybeSingle(),
       adminClient
         .from('daily_quotas')
         .select('live_used, ai_used')
@@ -85,21 +89,29 @@ Deno.serve(async (req) => {
     ]);
 
     const plans = (settings?.plans ?? []) as { tier: string; live: number }[];
-    const userPlan = plans.find((p) => p.tier === (profile?.tier ?? 'free')) ?? { live: 1 };
-    if ((quota?.live_used ?? 0) >= userPlan.live) {
+    const userIsPro =
+      profile?.is_pro === true &&
+      (!profile?.pro_expires_at || new Date(profile.pro_expires_at).getTime() > Date.now());
+    const effectiveTier = userIsPro ? 'pro' : (profile?.tier ?? 'free');
+    const userPlan = plans.find((p) => p.tier === effectiveTier);
+    const liveLimit = Math.max(10, userPlan?.live ?? 10);
+    if ((quota?.live_used ?? 0) >= liveLimit) {
       return jsonResponse({ error: 'Daily live study allowance reached.' }, 429);
     }
 
     let room;
     if (body.mode === 'create') {
       const code = randomRoomCode();
+      const safeTitle = (body.title ?? '').trim().slice(0, 80) || 'General Study Session';
+      const safeSubject = (body.subject ?? '').trim() || 'general';
       const { data: created, error } = await adminClient
         .from('study_rooms')
         .insert({
           room_code: code,
-          title: (body.title ?? 'Focused Study Room').trim().slice(0, 80),
-          subject: (body.subject ?? 'general').trim(),
+          title: safeTitle,
+          subject: safeSubject,
           host_id: user.id,
+          is_active: true,
         })
         .select()
         .single();
@@ -118,21 +130,24 @@ Deno.serve(async (req) => {
       room = found;
     }
 
-    await adminClient.from('daily_quotas').upsert(
-      {
-        user_id: user.id,
-        day_key: dayKey,
-        ai_used: quota?.ai_used ?? 0,
-        live_used: (quota?.live_used ?? 0) + 1,
-      },
-      { onConflict: 'user_id,day_key' }
-    );
+    await adminClient
+      .from('daily_quotas')
+      .upsert(
+        {
+          user_id: user.id,
+          day_key: dayKey,
+          ai_used: quota?.ai_used ?? 0,
+          live_used: (quota?.live_used ?? 0) + 1,
+        },
+        { onConflict: 'user_id,day_key' }
+      )
+      .catch(() => {});
 
     const token = await signLiveKitJwt(
       apiKey,
       apiSecret,
       user.id,
-      profile?.nickname ?? 'Student',
+      profile?.full_name || profile?.nickname || 'Student',
       room.room_code
     );
 

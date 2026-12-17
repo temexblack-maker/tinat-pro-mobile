@@ -26,19 +26,44 @@ export default function SignInScreen() {
       setErrorMsg('Configure EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY in .env.');
       return;
     }
-    setBusy(true);
-    setErrorMsg('');
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-    setBusy(false);
-
-    if (error) {
-      setErrorMsg(error.message);
+    if (!email.trim() || !password) {
+      setErrorMsg('Enter both email and password.');
       return;
     }
-    router.replace('/');
+
+    setBusy(true);
+    setErrorMsg('');
+    try {
+      const result = await Promise.race([
+        supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 12_000);
+        }),
+      ]);
+
+      if (result.error) {
+        setErrorMsg(result.error.message);
+        return;
+      }
+
+      if (result.data?.session) {
+        router.replace('/');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'AUTH_TIMEOUT' || msg.toLowerCase().includes('network')) {
+        setErrorMsg(
+          'Slow internet connection — check your mobile data and tap Sign In again.'
+        );
+      } else {
+        setErrorMsg(msg || 'Unable to sign in right now. Please try again.');
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

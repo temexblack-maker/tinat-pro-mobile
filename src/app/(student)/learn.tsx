@@ -5,27 +5,24 @@ import * as Sharing from 'expo-sharing';
 import {
   ArrowLeft,
   BookmarkCheck,
-  BookmarkPlus,
   BookOpen,
+  ChevronDown,
   ChevronRight,
   Clock,
-  Crown,
   Download,
   ExternalLink,
   FileText,
+  GraduationCap,
   HelpCircle,
-  Lock,
-  Search,
   Video,
+  X,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, ScrollView, Text, View } from 'react-native';
 import { PracticeTab } from '@/components/learn/PracticeTab';
 import { VideosTab } from '@/components/learn/VideosTab';
 import {
-  AnimatedProgressBar,
   AnimatedSection,
-  CircularProgressRing,
   SpringPressable,
   SurfaceCard,
 } from '@/components/ui/AnimatedPrimitives';
@@ -33,24 +30,23 @@ import {
   formatGradeLabel,
   formatSubjectLabel,
   getSubjectMeta,
+  GRADES,
   normalizeGradeValue,
   SUBJECTS,
 } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
-import { isProTier } from '@/lib/app-settings';
-import { saveContinueStudying } from '@/lib/continue-studying';
+import { triggerReferralQualification } from '@/lib/referrals';
 import {
-  getSubjectProgressMap,
   listMaterials,
   type LocalMaterial,
-  type SubjectProgress,
   toggleMaterialDownloaded,
 } from '@/lib/student-repo';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
+import { useAppTheme } from '@/providers/ThemeProvider';
 import type { StudyMaterial } from '@/types/database';
 
-type LearnSegment = 'subjects' | 'videos' | 'practice' | 'offline';
+type LearnView = 'home' | 'library' | 'videos' | 'quizzes' | 'euee';
 
 const OFFLINE_MATERIALS_KEY = '@tinat_offline_materials';
 
@@ -66,59 +62,65 @@ function estimateReadMinutes(text: string): number {
 }
 
 export default function LearnScreen() {
+  const router = useRouter();
+  const { colors, isDark } = useAppTheme();
   const params = useLocalSearchParams<{
     tab?: string;
+    subtab?: string;
     subject?: string;
     grade?: string;
     resumeIndex?: string;
-    itemId?: string;
   }>();
-  const router = useRouter();
-  const { session, profile, appSettings, isOnline, dataVersion } = useApp();
-  const userId = session?.user?.id;
-  const proActive = isProTier(profile?.tier);
-  const defaultGrade = normalizeGradeValue(profile?.grade) ?? 'exam_prep';
+  const { session, profile, isOnline, dataVersion } = useApp();
+  const defaultGrade = normalizeGradeValue(profile?.grade) ?? '12';
   const userPickedGradeRef = useRef(false);
 
-  const [segment, setSegment] = useState<LearnSegment>('subjects');
-  const [selectedGrade, setSelectedGrade] = useState<string>(defaultGrade);
-  const [selectedSubject, setSelectedSubject] = useState<string>('all');
-  const [query, setQuery] = useState('');
-  const [materials, setMaterials] = useState<LocalMaterial[]>([]);
+  const [activeView, setActiveView] = useState<LearnView>('home');
+  const [libraryGrade, setLibraryGrade] = useState<string>(defaultGrade);
+  const [videoGrade, setVideoGrade] = useState<string>(defaultGrade);
+  const [gradeMenuOpen, setGradeMenuOpen] = useState(false);
+
+  // Videos sub-view: subject list -> subject videos
+  const [selectedVideoSubject, setSelectedVideoSubject] = useState<string | null>(null);
+
+  // Library offline downloads & cached summaries
+  const [savedLessons, setSavedLessons] = useState<LocalMaterial[]>([]);
   const [studyFiles, setStudyFiles] = useState<StudyMaterial[]>([]);
   const [offlineFilesMap, setOfflineFilesMap] = useState<Record<string, OfflineMaterialEntry>>({});
   const [filesLoading, setFilesLoading] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [fileError, setFileError] = useState('');
-  const [lockedFilePrompt, setLockedFilePrompt] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [progressMap, setProgressMap] = useState<Record<string, SubjectProgress>>({});
 
   useEffect(() => {
     if (!params.grade && !userPickedGradeRef.current) {
-      setSelectedGrade(normalizeGradeValue(profile?.grade) ?? 'exam_prep');
+      const next = normalizeGradeValue(profile?.grade) ?? '12';
+      setLibraryGrade(next);
+      setVideoGrade(next);
     }
   }, [params.grade, profile?.grade]);
 
   useEffect(() => {
-    if (
-      params.tab === 'subjects' ||
-      params.tab === 'videos' ||
-      params.tab === 'practice' ||
-      params.tab === 'offline'
-    ) {
-      setSegment(params.tab);
+    if (params.tab === 'offline' || params.tab === 'library') {
+      setActiveView('library');
+    } else if (params.tab === 'videos') {
+      setActiveView('videos');
+      if (params.subject && params.subject !== 'all') {
+        setSelectedVideoSubject(params.subject);
+      }
+    } else if (params.tab === 'practice' || params.tab === 'quizzes') {
+      setActiveView('quizzes');
+    } else if (params.tab === 'euee') {
+      setActiveView('euee');
     }
-    if (params.subject) setSelectedSubject(params.subject);
     if (params.grade) {
       const normalized = normalizeGradeValue(params.grade);
       if (normalized) {
         userPickedGradeRef.current = true;
-        setSelectedGrade(normalized);
+        setLibraryGrade(normalized);
       }
     }
-    if (params.itemId) setExpandedId(params.itemId);
-  }, [params.tab, params.subject, params.grade, params.itemId]);
+  }, [params.tab, params.subject, params.grade]);
 
   const loadOfflineFilesRegistry = useCallback(async (): Promise<
     Record<string, OfflineMaterialEntry>
@@ -149,52 +151,49 @@ export default function LearnScreen() {
     }
   }, []);
 
-  const loadStudyFiles = useCallback(async () => {
-    const offlineMap = await loadOfflineFilesRegistry();
+  const loadLibraryData = useCallback(async () => {
+    // Filter cached items synchronously first so previous grade's books never linger
+    setStudyFiles((prev) => prev.filter((m) => m.grade === libraryGrade));
+    setSavedLessons((prev) => prev.filter((m) => m.grade === libraryGrade));
+
+    const [offlineMap, localSummaries] = await Promise.all([
+      loadOfflineFilesRegistry(),
+      listMaterials({ grade: libraryGrade, onlyDownloaded: true }),
+    ]);
     setOfflineFilesMap(offlineMap);
+    setSavedLessons(localSummaries);
 
     const offlineMatching = Object.values(offlineMap)
       .map((entry) => entry.material)
-      .filter(
-        (m) =>
-          m.grade === selectedGrade &&
-          (selectedSubject === 'all' || m.subject === selectedSubject)
-      );
+      .filter((m) => m.grade === libraryGrade);
 
+    setStudyFiles(offlineMatching);
     if (!isOnline || !isSupabaseConfigured) {
-      setStudyFiles(offlineMatching);
       return;
     }
 
     setFilesLoading(true);
     try {
-      let q = supabase
+      let { data, error } = await supabase
         .from('study_materials')
         .select('*')
-        .eq('grade', selectedGrade)
+        .eq('grade', libraryGrade)
         .is('deleted_at', null)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(60);
 
-      if (selectedSubject !== 'all') {
-        q = q.eq('subject', selectedSubject);
-      }
-
-      let { data, error } = await q.limit(60);
       if (error && error.message.toLowerCase().includes('deleted_at')) {
-        let fallbackQ = supabase
+        const retry = await supabase
           .from('study_materials')
           .select('*')
-          .eq('grade', selectedGrade)
-          .order('created_at', { ascending: false });
-        if (selectedSubject !== 'all') {
-          fallbackQ = fallbackQ.eq('subject', selectedSubject);
-        }
-        const retry = await fallbackQ.limit(60);
+          .eq('grade', libraryGrade)
+          .order('created_at', { ascending: false })
+          .limit(60);
         data = retry.data;
         error = retry.error;
       }
 
-      const remoteList = (!error && data ? (data as StudyMaterial[]) : []);
+      const remoteList = !error && data ? (data as StudyMaterial[]) : [];
       const seen = new Set(remoteList.map((r) => r.id));
       const merged = [...remoteList];
       for (const off of offlineMatching) {
@@ -206,25 +205,13 @@ export default function LearnScreen() {
     } finally {
       setFilesLoading(false);
     }
-  }, [isOnline, loadOfflineFilesRegistry, selectedGrade, selectedSubject]);
-
-  const loadMaterialsAndProgress = useCallback(async () => {
-    const [rows, pMap] = await Promise.all([
-      listMaterials({
-        subject: selectedSubject,
-        grade: selectedGrade,
-        onlyDownloaded: segment === 'offline',
-      }),
-      userId ? getSubjectProgressMap(userId) : Promise.resolve({}),
-    ]);
-    setMaterials(rows);
-    setProgressMap(pMap);
-  }, [selectedSubject, selectedGrade, segment, userId]);
+  }, [isOnline, libraryGrade, loadOfflineFilesRegistry]);
 
   useEffect(() => {
-    void loadMaterialsAndProgress();
-    void loadStudyFiles();
-  }, [loadMaterialsAndProgress, loadStudyFiles, dataVersion]);
+    if (activeView === 'library') {
+      void loadLibraryData();
+    }
+  }, [activeView, loadLibraryData, dataVersion]);
 
   async function openLocalStudyFile(localUri: string, item: StudyMaterial) {
     const canShare = await Sharing.isAvailableAsync();
@@ -241,16 +228,12 @@ export default function LearnScreen() {
 
   async function handleDownloadOrOpenMaterial(item: StudyMaterial) {
     setFileError('');
-    if (item.is_pro && !proActive) {
-      setLockedFilePrompt(true);
-      return;
-    }
-    setLockedFilePrompt(false);
 
     const existing = offlineFilesMap[item.id];
     if (existing?.localUri) {
       try {
         if (new File(existing.localUri).exists) {
+          void triggerReferralQualification(session?.user?.id);
           await openLocalStudyFile(existing.localUri, item);
           return;
         }
@@ -303,6 +286,7 @@ export default function LearnScreen() {
       setOfflineFilesMap(nextMap);
       await AsyncStorage.setItem(OFFLINE_MATERIALS_KEY, JSON.stringify(nextMap));
 
+      void triggerReferralQualification(session?.user?.id);
       await openLocalStudyFile(downloaded.uri, item);
     } catch (err) {
       setFileError(err instanceof Error ? err.message : 'Unable to download study file.');
@@ -311,283 +295,250 @@ export default function LearnScreen() {
     }
   }
 
-  const filteredSubjects = SUBJECTS.filter(
-    (s) =>
-      s.name.toLowerCase().includes(query.trim().toLowerCase()) ||
-      s.amharic.includes(query.trim())
-  );
-
-  async function handleToggleOffline(item: LocalMaterial) {
+  async function handleToggleOfflineSummary(item: LocalMaterial) {
     await toggleMaterialDownloaded(item.id, !item.is_downloaded);
-    await loadMaterialsAndProgress();
-  }
-
-  async function handleOpenLesson(item: LocalMaterial) {
-    const nextOpen = expandedId === item.id ? null : item.id;
-    setExpandedId(nextOpen);
-    if (nextOpen && userId) {
-      await saveContinueStudying(userId, {
-        kind: 'lesson',
-        subject: item.subject,
-        grade: item.grade,
-        title: item.title,
-        itemId: item.id,
-        currentIndex: 0,
-        totalItems: 1,
-        progressPercent: 100,
-        updatedAt: new Date().toISOString(),
-      });
-    }
+    await loadLibraryData();
   }
 
   const parsedResumeIndex = params.resumeIndex ? Number.parseInt(params.resumeIndex, 10) : undefined;
 
   return (
     <ScrollView
-      className="flex-1 bg-[#F4F6FB]"
-      contentContainerStyle={{ padding: 16, paddingBottom: 36 }}>
+      style={{ flex: 1, backgroundColor: colors.background }}
+      contentContainerStyle={{ padding: 16, paddingBottom: 36 }}
+      keyboardShouldPersistTaps="handled">
+      {/* Header */}
       <AnimatedSection index={0}>
-        <Text className="font-jakarta-bold text-2xl text-[#0F1E36]">Subjects &amp; Practice</Text>
-        <Text className="mt-1 font-jakarta text-sm text-slate-500">
-          Grades 9–12 &amp; EUEE lessons, video tutorials, quizzes &amp; Pocket Library.
-        </Text>
+        {activeView === 'home' ? (
+          <>
+            <Text style={{ color: colors.text }} className="font-jakarta-bold text-2xl">
+              Learn
+            </Text>
+            <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-sm">
+              Textbooks, subject videos, AI quizzes &amp; timed EUEE exam prep.
+            </Text>
+          </>
+        ) : (
+          <View className="flex-row items-center justify-between gap-2">
+            <SpringPressable
+              onPress={() => {
+                if (activeView === 'videos' && selectedVideoSubject) {
+                  setSelectedVideoSubject(null);
+                } else {
+                  setActiveView('home');
+                }
+              }}
+              className="flex-row items-center gap-1.5 rounded-xl border px-3 py-2"
+              style={[
+                CARD_SHADOW,
+                {
+                  backgroundColor: colors.card,
+                  borderColor: colors.border,
+                  shadowColor: colors.shadowColor,
+                },
+              ]}>
+              <ArrowLeft size={16} color={colors.text} />
+              <Text style={{ color: colors.text }} className="font-jakarta-semibold text-xs">
+                {activeView === 'videos' && selectedVideoSubject ? 'All Subjects' : 'Learn'}
+              </Text>
+            </SpringPressable>
+
+            <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+              {activeView === 'library'
+                ? 'Library'
+                : activeView === 'videos'
+                  ? videoGrade === 'top_scorers'
+                    ? 'Top Scorers Talks'
+                    : selectedVideoSubject
+                      ? formatSubjectLabel(selectedVideoSubject)
+                      : 'Videos'
+                  : activeView === 'quizzes'
+                    ? 'Quizzes'
+                    : 'EUEE Prep'}
+            </Text>
+
+            {activeView === 'library' ? (
+              <SpringPressable
+                onPress={() => setGradeMenuOpen(true)}
+                style={{
+                  backgroundColor: colors.accentSoft,
+                  borderColor: isDark ? '#1E3A8A' : '#BFDBFE',
+                }}
+                className="flex-row items-center gap-1 rounded-xl border px-3 py-2">
+                <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs">
+                  {formatGradeLabel(libraryGrade)}
+                </Text>
+                <ChevronDown size={14} color={colors.accent} />
+              </SpringPressable>
+            ) : (
+              <View className="w-16" />
+            )}
+          </View>
+        )}
       </AnimatedSection>
 
-      <AnimatedSection index={1} className="mt-4 gap-3">
-        {/* 2x2 Category Grid */}
-        <View className="gap-2.5">
-          <View className="flex-row gap-2.5">
-            {(
-              [
-                ['subjects', 'Subjects', BookOpen, '#2563EB'],
-                ['videos', 'Videos', Video, '#4F46E5'],
-              ] as const
-            ).map(([key, label, Icon, accent]) => {
-              const active = segment === key;
-              return (
-                <SpringPressable
-                  key={key}
-                  containerClassName="flex-1"
-                  onPress={() => setSegment(key)}
-                  style={[{ minHeight: 54 }, active ? CARD_SHADOW : undefined]}
-                  className={`flex-row items-center justify-center gap-2 rounded-2xl border px-3 py-3 ${
-                    active
-                      ? 'border-[#0F1E36] bg-[#0F1E36]'
-                      : 'border-slate-200 bg-white'
-                  }`}>
-                  <Icon size={18} color={active ? '#FFFFFF' : accent} />
-                  <Text
-                    className={`font-jakarta-bold text-sm ${
-                      active ? 'text-white' : 'text-[#0F1E36]'
-                    }`}>
-                    {label}
-                  </Text>
-                </SpringPressable>
-              );
-            })}
-          </View>
-
-          <View className="flex-row gap-2.5">
-            {(
-              [
-                ['practice', 'Quizzes', HelpCircle, '#059669'],
-                ['offline', 'Library', BookmarkCheck, '#D97706'],
-              ] as const
-            ).map(([key, label, Icon, accent]) => {
-              const active = segment === key;
-              return (
-                <SpringPressable
-                  key={key}
-                  containerClassName="flex-1"
-                  onPress={() => setSegment(key)}
-                  style={[{ minHeight: 54 }, active ? CARD_SHADOW : undefined]}
-                  className={`flex-row items-center justify-center gap-2 rounded-2xl border px-3 py-3 ${
-                    active
-                      ? 'border-[#0F1E36] bg-[#0F1E36]'
-                      : 'border-slate-200 bg-white'
-                  }`}>
-                  <Icon size={18} color={active ? '#FFFFFF' : accent} />
-                  <Text
-                    className={`font-jakarta-bold text-sm ${
-                      active ? 'text-white' : 'text-[#0F1E36]'
-                    }`}>
-                    {label}
-                  </Text>
-                </SpringPressable>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* 2-Row Grade Grid */}
-        <View className="gap-2">
-          <View className="flex-row gap-2">
-            {(
-              [
-                { id: '9', label: 'Grade 9' },
-                { id: '10', label: 'Grade 10' },
-                { id: '11', label: 'Grade 11' },
-              ] as const
-            ).map((g) => {
-              const active = selectedGrade === g.id;
-              return (
-                <SpringPressable
-                  key={g.id}
-                  containerClassName="flex-1"
-                  onPress={() => {
-                    userPickedGradeRef.current = true;
-                    setSelectedGrade(g.id);
-                  }}
-                  className={`items-center justify-center rounded-xl py-2.5 ${
-                    active ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                  }`}>
-                  <Text
-                    className={`font-jakarta-semibold text-xs ${
-                      active ? 'text-white' : 'text-slate-700'
-                    }`}>
-                    {g.label}
-                  </Text>
-                </SpringPressable>
-              );
-            })}
-          </View>
-
-          <View className="flex-row gap-2">
-            {(
-              [
-                { id: '12', label: 'Grade 12' },
-                { id: 'exam_prep', label: 'EUEE' },
-              ] as const
-            ).map((g) => {
-              const active = selectedGrade === g.id;
-              return (
-                <SpringPressable
-                  key={g.id}
-                  containerClassName="flex-1"
-                  onPress={() => {
-                    userPickedGradeRef.current = true;
-                    setSelectedGrade(g.id);
-                  }}
-                  className={`items-center justify-center rounded-xl py-2.5 ${
-                    active ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                  }`}>
-                  <Text
-                    className={`font-jakarta-semibold text-xs ${
-                      active ? 'text-white' : 'text-slate-700'
-                    }`}>
-                    {g.label}
-                  </Text>
-                </SpringPressable>
-              );
-            })}
-          </View>
-        </View>
-      </AnimatedSection>
-
-      {segment === 'videos' || segment === 'practice' ? (
-        <View className="mt-4 gap-3">
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ paddingRight: 24 }}>
-            <View className="flex-row gap-2">
-              <SpringPressable
-                onPress={() => setSelectedSubject('all')}
-                className={`rounded-full px-3.5 py-1.5 ${
-                  selectedSubject === 'all' ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                }`}>
-                <Text
-                  className={`font-jakarta-semibold text-xs ${
-                    selectedSubject === 'all' ? 'text-white' : 'text-slate-700'
-                  }`}>
-                  All Subjects
+      {/* Landing: 4 Clean, Bold Cards */}
+      {activeView === 'home' ? (
+        <View className="mt-5 gap-3.5">
+          <AnimatedSection index={1}>
+            <SpringPressable
+              onPress={() => setActiveView('library')}
+              className="flex-row items-center gap-4 rounded-[20px] border p-5"
+              style={[
+                CARD_SHADOW,
+                {
+                  backgroundColor: isDark ? '#261B0D' : '#FFFBEB',
+                  borderColor: isDark ? '#78350F' : '#FDE68A',
+                  shadowColor: colors.shadowColor,
+                },
+              ]}>
+              <View
+                style={{ backgroundColor: isDark ? '#451A03' : '#FEF3C7' }}
+                className="h-14 w-14 items-center justify-center rounded-2xl">
+                <BookOpen size={26} color={isDark ? '#FBBF24' : '#D97706'} />
+              </View>
+              <View className="flex-1">
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                  Library
                 </Text>
-              </SpringPressable>
-              {SUBJECTS.map((s) => (
-                <SpringPressable
-                  key={s.id}
-                  onPress={() => setSelectedSubject(s.id)}
-                  className={`rounded-full px-3.5 py-1.5 ${
-                    selectedSubject === s.id ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                  }`}>
-                  <Text
-                    className={`font-jakarta-semibold text-xs ${
-                      selectedSubject === s.id ? 'text-white' : 'text-slate-700'
-                    }`}>
-                    {s.name}
-                  </Text>
-                </SpringPressable>
-              ))}
-            </View>
-          </ScrollView>
-
-          {segment === 'videos' ? (
-            <VideosTab subject={selectedSubject} grade={selectedGrade} />
-          ) : (
-            <PracticeTab
-              subject={selectedSubject}
-              grade={selectedGrade}
-              resumeIndex={Number.isFinite(parsedResumeIndex) ? parsedResumeIndex : undefined}
-            />
-          )}
-        </View>
-      ) : segment === 'offline' ? (
-        <View className="mt-4 gap-3">
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ paddingRight: 24 }}>
-            <View className="flex-row gap-2">
-              <SpringPressable
-                onPress={() => setSelectedSubject('all')}
-                className={`rounded-full px-3.5 py-1.5 ${
-                  selectedSubject === 'all' ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                }`}>
                 <Text
-                  className={`font-jakarta-semibold text-xs ${
-                    selectedSubject === 'all' ? 'text-white' : 'text-slate-700'
-                  }`}>
-                  All Subjects
-                </Text>
-              </SpringPressable>
-              {SUBJECTS.map((s) => (
-                <SpringPressable
-                  key={s.id}
-                  onPress={() => setSelectedSubject(s.id)}
-                  className={`rounded-full px-3.5 py-1.5 ${
-                    selectedSubject === s.id ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                  }`}>
-                  <Text
-                    className={`font-jakarta-semibold text-xs ${
-                      selectedSubject === s.id ? 'text-white' : 'text-slate-700'
-                    }`}>
-                    {s.name}
-                  </Text>
-                </SpringPressable>
-              ))}
-            </View>
-          </ScrollView>
-
-          {lockedFilePrompt ? (
-            <View
-              className="rounded-[18px] border border-amber-300 bg-[#0F1E36] p-4"
-              style={CARD_SHADOW}>
-              <View className="flex-row items-center gap-2">
-                <Crown size={18} color="#D9A441" />
-                <Text className="flex-1 font-jakarta-bold text-sm text-[#D9A441]">
-                  Upgrade to Pro for {appSettings.proPriceEtb} ETB to download Pro files
+                  style={{ color: isDark ? '#FCD34D' : '#78350F' }}
+                  className="mt-0.5 font-jakarta text-xs">
+                  Textbooks, study notes &amp; offline PDFs · Grades 9–12 &amp; EUEE
                 </Text>
               </View>
-              <Text className="mt-1 font-jakarta text-xs text-slate-200">
-                Unlock Pro past exams, formula sheets, and offline PDF downloads.
-              </Text>
-              <SpringPressable
-                onPress={() => router.push('/(student)/billing')}
-                className="mt-3 min-h-[42px] items-center justify-center rounded-xl bg-[#D9A441]">
-                <Text className="font-jakarta-bold text-xs text-[#0F1E36]">Upgrade to Pro</Text>
-              </SpringPressable>
-            </View>
-          ) : null}
+              <ChevronRight size={20} color={isDark ? '#FBBF24' : '#D97706'} />
+            </SpringPressable>
+          </AnimatedSection>
+
+          <AnimatedSection index={2}>
+            <SpringPressable
+              onPress={() => {
+                setSelectedVideoSubject(null);
+                setActiveView('videos');
+              }}
+              className="flex-row items-center gap-4 rounded-[20px] border p-5"
+              style={[
+                CARD_SHADOW,
+                {
+                  backgroundColor: isDark ? '#1A1E3D' : '#EEF2FF',
+                  borderColor: isDark ? '#3730A3' : '#C7D2FE',
+                  shadowColor: colors.shadowColor,
+                },
+              ]}>
+              <View
+                style={{ backgroundColor: isDark ? '#312E81' : '#E0E7FF' }}
+                className="h-14 w-14 items-center justify-center rounded-2xl">
+                <Video size={26} color={isDark ? '#A5B4FC' : '#4F46E5'} />
+              </View>
+              <View className="flex-1">
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                  Videos &amp; Talks
+                </Text>
+                <Text
+                  style={{ color: isDark ? '#C7D2FE' : '#312E81' }}
+                  className="mt-0.5 font-jakarta text-xs">
+                  Subject tutorials &amp; Top Scorers video/audio talks
+                </Text>
+              </View>
+              <ChevronRight size={20} color={isDark ? '#A5B4FC' : '#4F46E5'} />
+            </SpringPressable>
+          </AnimatedSection>
+
+          <AnimatedSection index={3}>
+            <SpringPressable
+              onPress={() => setActiveView('quizzes')}
+              className="flex-row items-center gap-4 rounded-[20px] border p-5"
+              style={[
+                CARD_SHADOW,
+                {
+                  backgroundColor: isDark ? '#0E2421' : '#ECFDF5',
+                  borderColor: isDark ? '#145347' : '#A7F3D0',
+                  shadowColor: colors.shadowColor,
+                },
+              ]}>
+              <View
+                style={{ backgroundColor: isDark ? '#134E4A' : '#D1FAE5' }}
+                className="h-14 w-14 items-center justify-center rounded-2xl">
+                <HelpCircle size={26} color={isDark ? '#34D399' : '#059669'} />
+              </View>
+              <View className="flex-1">
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                  Quizzes
+                </Text>
+                <Text
+                  style={{ color: isDark ? '#6EE7B7' : '#064E3B' }}
+                  className="mt-0.5 font-jakarta text-xs">
+                  Interactive AI Quiz generator &amp; Weekly Championship
+                </Text>
+              </View>
+              <ChevronRight size={20} color={isDark ? '#34D399' : '#059669'} />
+            </SpringPressable>
+          </AnimatedSection>
+
+          <AnimatedSection index={4}>
+            <SpringPressable
+              onPress={() => setActiveView('euee')}
+              className="flex-row items-center gap-4 rounded-[20px] border p-5"
+              style={[
+                CARD_SHADOW,
+                {
+                  backgroundColor: isDark ? '#101F3B' : '#EFF6FF',
+                  borderColor: isDark ? '#1E3A8A' : '#BFDBFE',
+                  shadowColor: colors.shadowColor,
+                },
+              ]}>
+              <View
+                style={{ backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }}
+                className="h-14 w-14 items-center justify-center rounded-2xl">
+                <GraduationCap size={26} color={isDark ? '#60A5FA' : '#2563EB'} />
+              </View>
+              <View className="flex-1">
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                  EUEE
+                </Text>
+                <Text
+                  style={{ color: isDark ? '#93C5FD' : '#1E3A8A' }}
+                  className="mt-0.5 font-jakarta text-xs">
+                  Timed Grade 12 national exams by Year or Chapter
+                </Text>
+              </View>
+              <ChevronRight size={20} color={isDark ? '#60A5FA' : '#2563EB'} />
+            </SpringPressable>
+          </AnimatedSection>
+        </View>
+      ) : activeView === 'library' ? (
+        /* 1. Library Sub-View */
+        <View className="mt-4 gap-3">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingRight: 16 }}>
+            {GRADES.map((g) => {
+              const active = libraryGrade === g.id;
+              return (
+                <SpringPressable
+                  key={g.id}
+                  onPress={() => {
+                    userPickedGradeRef.current = true;
+                    setStudyFiles((prev) => prev.filter((m) => m.grade === g.id));
+                    setSavedLessons((prev) => prev.filter((m) => m.grade === g.id));
+                    setLibraryGrade(g.id);
+                  }}
+                  style={{
+                    backgroundColor: active ? colors.accent : colors.card,
+                    borderColor: active ? colors.accent : colors.border,
+                  }}
+                  className="rounded-full border px-3.5 py-2">
+                  <Text
+                    style={{ color: active ? '#FFFFFF' : colors.text }}
+                    className="font-jakarta-semibold text-xs">
+                    {g.id === 'exam_prep' ? 'EUEE' : g.label}
+                  </Text>
+                </SpringPressable>
+              );
+            })}
+          </ScrollView>
 
           {fileError ? (
             <View className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
@@ -597,180 +548,85 @@ export default function LearnScreen() {
 
           {filesLoading ? (
             <SurfaceCard className="items-center p-5">
-              <ActivityIndicator color="#2563EB" />
+              <ActivityIndicator color={colors.accent} />
             </SurfaceCard>
           ) : null}
 
-          {studyFiles.length > 0 ? (
-            studyFiles.map((fileItem, idx) => {
-              const subjMeta = getSubjectMeta(fileItem.subject);
-              const isSavedLocally = Boolean(offlineFilesMap[fileItem.id]?.localUri);
-              const isBusy = downloadingId === fileItem.id;
-              const isLocked = fileItem.is_pro && !proActive;
-              return (
-                <AnimatedSection key={fileItem.id} index={Math.min(idx, 6)}>
-                  <SurfaceCard className="p-4">
-                    <View className="flex-row items-start justify-between gap-3">
-                      <View className="flex-1">
-                        <View className="flex-row flex-wrap items-center gap-1.5">
-                          <View
-                            style={{ backgroundColor: subjMeta?.badgeBg ?? '#DBEAFE' }}
-                            className="rounded-full px-2.5 py-0.5">
-                            <Text
-                              style={{ color: subjMeta?.accent ?? '#2563EB' }}
-                              className="font-jakarta-bold text-[10px] uppercase">
-                              {formatSubjectLabel(fileItem.subject)} ·{' '}
-                              {formatGradeLabel(fileItem.grade)}
-                            </Text>
-                          </View>
-                          <View className="rounded-full bg-slate-100 px-2.5 py-0.5">
-                            <Text className="font-jakarta-semibold text-[10px] text-slate-600">
-                              {fileItem.category}
-                              {fileItem.exam_year ? ` · ${fileItem.exam_year}` : ''}
-                            </Text>
-                          </View>
-                          {fileItem.is_pro ? (
-                            <View className="rounded-full bg-amber-100 px-2 py-0.5">
-                              <Text className="font-jakarta-bold text-[10px] text-amber-800">
-                                PRO
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-
-                        <View className="mt-2 flex-row items-center gap-2">
-                          <FileText size={16} color={subjMeta?.accent ?? '#2563EB'} />
-                          <Text className="flex-1 font-jakarta-bold text-sm text-[#0F1E36]">
-                            {fileItem.title}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    <SpringPressable
-                      onPress={() => void handleDownloadOrOpenMaterial(fileItem)}
-                      disabled={isBusy}
-                      className={`mt-3 min-h-[42px] flex-row items-center justify-center gap-2 rounded-xl ${
-                        isLocked
-                          ? 'bg-amber-100'
-                          : isSavedLocally
-                            ? 'bg-emerald-600'
-                            : 'bg-[#2563EB]'
-                      }`}>
-                      {isBusy ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : isLocked ? (
-                        <>
-                          <Lock size={15} color="#92400E" />
-                          <Text className="font-jakarta-bold text-xs text-amber-900">
-                            Unlock with Pro
-                          </Text>
-                        </>
-                      ) : isSavedLocally ? (
-                        <>
-                          <ExternalLink size={15} color="#FFFFFF" />
-                          <Text className="font-jakarta-bold text-xs text-white">
-                            Open Offline
-                          </Text>
-                        </>
-                      ) : (
-                        <>
-                          <Download size={15} color="#FFFFFF" />
-                          <Text className="font-jakarta-bold text-xs text-white">
-                            Download / Open
-                          </Text>
-                        </>
-                      )}
-                    </SpringPressable>
-                  </SurfaceCard>
-                </AnimatedSection>
-              );
-            })
-          ) : null}
-
-          {materials.length > 0 ? (
-            materials.map((item, idx) => {
-              const subjMeta = getSubjectMeta(item.subject);
-              const isOpen = expandedId === item.id;
-              const readMin = estimateReadMinutes(item.body);
-              return (
-                <AnimatedSection key={item.id} index={idx}>
-                  <SurfaceCard className="p-4">
-                    <View className="flex-row items-start justify-between gap-2">
-                      <View className="flex-1">
-                        <View className="flex-row flex-wrap items-center gap-2">
-                          <View
-                            style={{ backgroundColor: subjMeta?.badgeBg ?? '#DBEAFE' }}
-                            className="rounded-full px-2.5 py-0.5">
-                            <Text
-                              style={{ color: subjMeta?.accent ?? '#2563EB' }}
-                              className="font-jakarta-bold text-[10px] uppercase">
-                              {formatSubjectLabel(item.subject)} · {formatGradeLabel(item.grade)}
-                            </Text>
-                          </View>
-                          <View className="flex-row items-center gap-1">
-                            <Clock size={11} color="#64748B" />
-                            <Text className="font-jakarta-medium text-[11px] text-slate-500">
-                              {readMin} min read
-                            </Text>
-                          </View>
-                        </View>
-                        <Text className="mt-2 font-jakarta-bold text-base text-[#0F1E36]">
-                          {item.title}
-                        </Text>
-                      </View>
-                      <SpringPressable
-                        onPress={() => void handleToggleOffline(item)}
-                        className="rounded-xl bg-emerald-50 p-2">
-                        <BookmarkCheck size={18} color="#16A34A" />
-                      </SpringPressable>
-                    </View>
-                    <Text
-                      numberOfLines={isOpen ? undefined : 3}
-                      className="mt-2 font-jakarta text-xs leading-5 text-slate-600">
-                      {item.body}
-                    </Text>
-                    <SpringPressable
-                      onPress={() => void handleOpenLesson(item)}
-                      className="mt-3 flex-row items-center gap-1 self-start rounded-lg bg-[#F4F6FB] px-3 py-1.5">
-                      <Text className="font-jakarta-semibold text-xs text-[#2563EB]">
-                        {isOpen ? 'Collapse Summary' : 'Read Summary ›'}
+          {studyFiles.map((fileItem, idx) => {
+            const subjMeta = getSubjectMeta(fileItem.subject);
+            const isSavedLocally = Boolean(offlineFilesMap[fileItem.id]?.localUri);
+            const isBusy = downloadingId === fileItem.id;
+            return (
+              <AnimatedSection key={fileItem.id} index={Math.min(idx, 6)}>
+                <SurfaceCard className="p-4">
+                  <View className="flex-row flex-wrap items-center gap-1.5">
+                    <View
+                      style={{ backgroundColor: subjMeta?.badgeBg ?? '#DBEAFE' }}
+                      className="rounded-full px-2.5 py-0.5">
+                      <Text
+                        style={{ color: subjMeta?.accent ?? '#2563EB' }}
+                        className="font-jakarta-bold text-[10px] uppercase">
+                        {formatSubjectLabel(fileItem.subject)} · {formatGradeLabel(fileItem.grade)}
                       </Text>
-                    </SpringPressable>
-                  </SurfaceCard>
-                </AnimatedSection>
-              );
-            })
-          ) : studyFiles.length === 0 && !filesLoading ? (
-            <SurfaceCard className="p-5">
-              <Text className="font-jakarta-bold text-sm text-[#0F1E36]">
-                Your pocket library is empty
-              </Text>
-              <Text className="mt-1 font-jakarta text-xs text-slate-500">
-                Download study PDFs above or open any subject lesson and tap &quot;Save offline&quot;.
-              </Text>
-            </SurfaceCard>
-          ) : null}
-        </View>
-      ) : selectedSubject !== 'all' ? (
-        <View className="mt-4 gap-3">
-          <SpringPressable
-            onPress={() => setSelectedSubject('all')}
-            className="flex-row items-center gap-2 self-start rounded-xl border border-slate-200 bg-white px-3.5 py-2"
-            style={CARD_SHADOW}>
-            <ArrowLeft size={16} color="#0F1E36" />
-            <Text className="font-jakarta-semibold text-xs text-[#0F1E36]">All 9 Subjects</Text>
-          </SpringPressable>
+                    </View>
+                    <View
+                      style={{ backgroundColor: colors.inputBg }}
+                      className="rounded-full px-2.5 py-0.5">
+                      <Text
+                        style={{ color: colors.textSecondary }}
+                        className="font-jakarta-semibold text-[10px]">
+                        {fileItem.category}
+                        {fileItem.exam_year ? ` · ${fileItem.exam_year}` : ''}
+                      </Text>
+                    </View>
+                    <View className="rounded-full bg-emerald-50 px-2 py-0.5">
+                      <Text className="font-jakarta-bold text-[10px] text-emerald-700">FREE</Text>
+                    </View>
+                  </View>
 
-          {materials.length > 0 ? (
-            materials.map((item, idx) => {
-              const isOpen = expandedId === item.id;
-              const subjMeta = getSubjectMeta(item.subject);
-              const readMin = estimateReadMinutes(item.body);
-              return (
-                <AnimatedSection key={item.id} index={idx}>
-                  <SurfaceCard className="p-4">
-                    <SpringPressable onPress={() => void handleOpenLesson(item)}>
+                  <View className="mt-2 flex-row items-center gap-2">
+                    <FileText size={16} color={subjMeta?.accent ?? colors.accent} />
+                    <Text style={{ color: colors.text }} className="flex-1 font-jakarta-bold text-sm">
+                      {fileItem.title}
+                    </Text>
+                  </View>
+
+                  <SpringPressable
+                    onPress={() => void handleDownloadOrOpenMaterial(fileItem)}
+                    disabled={isBusy}
+                    className={`mt-3 min-h-[42px] flex-row items-center justify-center gap-2 rounded-xl ${
+                      isSavedLocally ? 'bg-emerald-600' : 'bg-[#2563EB]'
+                    }`}>
+                    {isBusy ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : isSavedLocally ? (
+                      <>
+                        <ExternalLink size={15} color="#FFFFFF" />
+                        <Text className="font-jakarta-bold text-xs text-white">Open Offline</Text>
+                      </>
+                    ) : (
+                      <>
+                        <Download size={15} color="#FFFFFF" />
+                        <Text className="font-jakarta-bold text-xs text-white">
+                          Download / Open
+                        </Text>
+                      </>
+                    )}
+                  </SpringPressable>
+                </SurfaceCard>
+              </AnimatedSection>
+            );
+          })}
+
+          {savedLessons.map((item, idx) => {
+            const subjMeta = getSubjectMeta(item.subject);
+            const isOpen = expandedId === item.id;
+            const readMin = estimateReadMinutes(item.body);
+            return (
+              <AnimatedSection key={item.id} index={idx}>
+                <SurfaceCard className="p-4">
+                  <View className="flex-row items-start justify-between gap-2">
+                    <View className="flex-1">
                       <View className="flex-row flex-wrap items-center gap-2">
                         <View
                           style={{ backgroundColor: subjMeta?.badgeBg ?? '#DBEAFE' }}
@@ -778,171 +634,252 @@ export default function LearnScreen() {
                           <Text
                             style={{ color: subjMeta?.accent ?? '#2563EB' }}
                             className="font-jakarta-bold text-[10px] uppercase">
-                            {formatGradeLabel(item.grade)} · {item.topic}
+                            {formatSubjectLabel(item.subject)} · {formatGradeLabel(item.grade)}
                           </Text>
                         </View>
                         <View className="flex-row items-center gap-1">
-                          <Clock size={11} color="#64748B" />
-                          <Text className="font-jakarta-medium text-[11px] text-slate-500">
+                          <Clock size={11} color={colors.textSecondary} />
+                          <Text
+                            style={{ color: colors.textSecondary }}
+                            className="font-jakarta-medium text-[11px]">
                             {readMin} min read
                           </Text>
                         </View>
                       </View>
-                      <Text className="mt-2 font-jakarta-bold text-base text-[#0F1E36]">
+                      <Text style={{ color: colors.text }} className="mt-2 font-jakarta-bold text-base">
                         {item.title}
                       </Text>
-                      <Text
-                        numberOfLines={isOpen ? undefined : 3}
-                        className="mt-2 font-jakarta text-xs leading-5 text-slate-600">
-                        {item.body}
-                      </Text>
-                      <Text className="mt-2 font-jakarta-semibold text-xs text-[#2563EB]">
-                        {isOpen ? 'Hide Summary' : 'Read Summary ›'}
-                      </Text>
+                    </View>
+                    <SpringPressable
+                      onPress={() => void handleToggleOfflineSummary(item)}
+                      className="rounded-xl bg-emerald-50 p-2">
+                      <BookmarkCheck size={18} color="#16A34A" />
                     </SpringPressable>
-
-                    <View className="mt-3 flex-row items-center justify-between border-t border-slate-100 pt-3">
-                      <SpringPressable
-                        onPress={() => void handleToggleOffline(item)}
-                        className="flex-row items-center gap-1.5 rounded-xl bg-[#F4F6FB] px-3 py-1.5">
-                        {item.is_downloaded ? (
-                          <>
-                            <BookmarkCheck size={15} color="#16A34A" />
-                            <Text className="font-jakarta-semibold text-xs text-green-700">
-                              Saved offline
-                            </Text>
-                          </>
-                        ) : (
-                          <>
-                            <BookmarkPlus size={15} color="#0F1E36" />
-                            <Text className="font-jakarta-semibold text-xs text-[#0F1E36]">
-                              Save offline
-                            </Text>
-                          </>
-                        )}
-                      </SpringPressable>
-
-                      <View className="flex-row gap-2">
-                        <SpringPressable
-                          onPress={() => setSegment('videos')}
-                          className="rounded-xl bg-[#F4F6FB] px-3 py-1.5">
-                          <Text className="font-jakarta-semibold text-xs text-[#0F1E36]">
-                            Videos
-                          </Text>
-                        </SpringPressable>
-                        <SpringPressable
-                          onPress={() => setSegment('practice')}
-                          className="rounded-xl bg-blue-50 px-3 py-1.5">
-                          <Text className="font-jakarta-semibold text-xs text-[#2563EB]">
-                            Quiz →
-                          </Text>
-                        </SpringPressable>
-                      </View>
-                    </View>
-                  </SurfaceCard>
-                </AnimatedSection>
-              );
-            })
-          ) : (
-            <SurfaceCard className="p-5">
-              <Text className="font-jakarta text-sm text-slate-500">
-                No lessons cached for this subject/grade filter yet.
-              </Text>
-            </SurfaceCard>
-          )}
-        </View>
-      ) : (
-        <View className="mt-4 gap-3">
-          <SurfaceCard className="flex-row items-center px-3.5">
-            <Search size={18} color="#64748B" />
-            <TextInput
-              className="ml-2 min-h-[46px] flex-1 font-jakarta text-sm text-slate-900"
-              placeholder="Search subject..."
-              placeholderTextColor="#94A3B8"
-              value={query}
-              onChangeText={setQuery}
-            />
-          </SurfaceCard>
-
-          {filteredSubjects.map((subject, idx) => {
-            const prog = progressMap[subject.id] ?? { attempted: 0, total: 0, percent: 0 };
-            const isEmptySubject = prog.total === 0;
-            return (
-              <AnimatedSection key={subject.id} index={Math.min(idx, 6)}>
-                <SpringPressable
-                  onPress={() => setSelectedSubject(subject.id)}
-                  className="rounded-[18px] border border-slate-200 bg-white p-4"
-                  style={CARD_SHADOW}>
-                  <View className="flex-row items-center justify-between gap-3">
-                    <View className="flex-1 flex-row items-center gap-3">
-                      <View
-                        style={{ backgroundColor: subject.badgeBg }}
-                        className="h-11 w-11 items-center justify-center rounded-xl">
-                        <Text
-                          style={{ color: subject.accent }}
-                          className="font-jakarta-bold text-base">
-                          {subject.name.slice(0, 2).toUpperCase()}
-                        </Text>
-                      </View>
-                      <View className="flex-1">
-                        <Text className="font-jakarta-bold text-base text-[#0F1E36]">
-                          {subject.name}
-                        </Text>
-                        <Text className="font-jakarta text-xs text-slate-500">
-                          {subject.amharic}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View className="flex-row items-center gap-2">
-                      {isEmptySubject ? (
-                        <View className="rounded-full bg-slate-100 px-2.5 py-1">
-                          <Text className="font-jakarta-semibold text-[11px] text-slate-500">
-                            Coming Soon
-                          </Text>
-                        </View>
-                      ) : (
-                        <CircularProgressRing
-                          size={44}
-                          strokeWidth={4.5}
-                          progress={prog.percent / 100}
-                          color={subject.accent}
-                          trackColor="#E2E8F0">
-                          <Text
-                            style={{ color: subject.accent }}
-                            className="font-jakarta-bold text-[10px]">
-                            {prog.percent}%
-                          </Text>
-                        </CircularProgressRing>
-                      )}
-                      <ChevronRight size={18} color="#94A3B8" />
-                    </View>
                   </View>
-
-                  <Text className="mt-2.5 font-jakarta text-xs text-slate-600">
-                    {subject.description}
+                  <Text
+                    numberOfLines={isOpen ? undefined : 3}
+                    style={{ color: colors.textSecondary }}
+                    className="mt-2 font-jakarta text-xs leading-5">
+                    {item.body}
                   </Text>
-
-                  {!isEmptySubject ? (
-                    <View className="mt-2.5 flex-row items-center gap-2">
-                      <View className="flex-1">
-                        <AnimatedProgressBar
-                          percent={prog.percent}
-                          color={subject.accent}
-                          height={5}
-                        />
-                      </View>
-                      <Text className="font-jakarta-medium text-[11px] text-slate-400">
-                        {prog.attempted}/{prog.total}
-                      </Text>
-                    </View>
-                  ) : null}
-                </SpringPressable>
+                  <SpringPressable
+                    onPress={() => setExpandedId(isOpen ? null : item.id)}
+                    style={{ backgroundColor: colors.inputBg }}
+                    className="mt-3 flex-row items-center gap-1 self-start rounded-lg px-3 py-1.5">
+                    <Text style={{ color: colors.accent }} className="font-jakarta-semibold text-xs">
+                      {isOpen ? 'Collapse Summary' : 'Read Summary ›'}
+                    </Text>
+                  </SpringPressable>
+                </SurfaceCard>
               </AnimatedSection>
             );
           })}
+
+          {studyFiles.length === 0 && savedLessons.length === 0 && !filesLoading ? (
+            <SurfaceCard className="p-5">
+              <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
+                No textbooks for {formatGradeLabel(libraryGrade)} yet
+              </Text>
+              <Text style={{ color: colors.textSecondary }} className="mt-1 font-jakarta text-xs">
+                Use the Grade dropdown above to browse other grades, or check back soon.
+              </Text>
+            </SurfaceCard>
+          ) : null}
+        </View>
+      ) : activeView === 'videos' ? (
+        /* 2. Videos Sub-View (2-Segment Toggle + Top Scorers First Pill + Subjects -> Videos/Podcasts) */
+        <View className="mt-4 gap-3">
+          {/* Clear 2-Segment Toggle */}
+          <View
+            style={{ backgroundColor: isDark ? '#1E293B' : 'rgba(226, 232, 240, 0.8)' }}
+            className="flex-row gap-1.5 rounded-2xl p-1">
+            <SpringPressable
+              containerClassName="flex-1"
+              onPress={() => {
+                if (videoGrade === 'top_scorers') {
+                  setVideoGrade(defaultGrade);
+                }
+              }}
+              style={{
+                backgroundColor: videoGrade !== 'top_scorers' ? colors.card : 'transparent',
+              }}
+              className="items-center justify-center rounded-xl py-2.5 px-2">
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: videoGrade !== 'top_scorers' ? colors.text : colors.textSecondary,
+                }}
+                className="font-jakarta-bold text-xs">
+                Subject Tutorials
+              </Text>
+            </SpringPressable>
+            <SpringPressable
+              containerClassName="flex-1"
+              onPress={() => {
+                setSelectedVideoSubject(null);
+                setVideoGrade('top_scorers');
+              }}
+              style={{
+                backgroundColor: videoGrade === 'top_scorers' ? '#D97706' : 'transparent',
+              }}
+              className="items-center justify-center rounded-xl py-2.5 px-2">
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: videoGrade === 'top_scorers' ? '#FFFFFF' : colors.textSecondary,
+                }}
+                className="font-jakarta-bold text-xs">
+                Top Scorers Talks (550+)
+              </Text>
+            </SpringPressable>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingRight: 16 }}>
+            {[{ id: 'top_scorers', label: 'Top Scorers' }, ...GRADES].map((g) => {
+              const active = videoGrade === g.id;
+              return (
+                <SpringPressable
+                  key={g.id}
+                  onPress={() => {
+                    setVideoGrade(g.id);
+                    if (g.id === 'top_scorers') {
+                      setSelectedVideoSubject(null);
+                    }
+                  }}
+                  style={{
+                    backgroundColor: active
+                      ? g.id === 'top_scorers'
+                        ? '#D97706'
+                        : '#4F46E5'
+                      : colors.card,
+                    borderColor: active
+                      ? g.id === 'top_scorers'
+                        ? '#D97706'
+                        : '#4F46E5'
+                      : colors.border,
+                  }}
+                  className="rounded-full border px-3.5 py-2">
+                  <Text
+                    style={{ color: active ? '#FFFFFF' : colors.text }}
+                    className="font-jakarta-semibold text-xs">
+                    {g.id === 'exam_prep' ? 'EUEE' : g.label}
+                  </Text>
+                </SpringPressable>
+              );
+            })}
+          </ScrollView>
+
+          {videoGrade === 'top_scorers' ? (
+            <VideosTab subject="all" grade="top_scorers" />
+          ) : !selectedVideoSubject ? (
+            SUBJECTS.map((subj, idx) => (
+              <AnimatedSection key={subj.id} index={Math.min(idx, 6)}>
+                <SpringPressable
+                  onPress={() => setSelectedVideoSubject(subj.id)}
+                  className="flex-row items-center gap-3 rounded-[18px] border p-4"
+                  style={[
+                    CARD_SHADOW,
+                    {
+                      backgroundColor: colors.card,
+                      borderColor: colors.border,
+                      shadowColor: colors.shadowColor,
+                    },
+                  ]}>
+                  <View
+                    style={{ backgroundColor: subj.badgeBg }}
+                    className="h-11 w-11 items-center justify-center rounded-xl">
+                    <Text
+                      style={{ color: subj.accent }}
+                      className="font-jakarta-bold text-base">
+                      {subj.name.slice(0, 2).toUpperCase()}
+                    </Text>
+                  </View>
+                  <View className="flex-1">
+                    <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
+                      {subj.name}
+                    </Text>
+                    <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
+                      {subj.description}
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color={colors.textSecondary} />
+                </SpringPressable>
+              </AnimatedSection>
+            ))
+          ) : (
+            <VideosTab subject={selectedVideoSubject} grade={videoGrade} />
+          )}
+        </View>
+      ) : activeView === 'quizzes' ? (
+        /* 3. Quizzes Sub-View */
+        <View className="mt-4">
+          <PracticeTab
+            mode="quiz"
+            subject={params.subject ?? 'mathematics'}
+            grade={libraryGrade}
+            resumeIndex={Number.isFinite(parsedResumeIndex) ? parsedResumeIndex : undefined}
+            initialSubTab={params.subtab === 'championship' ? 'championship' : undefined}
+          />
+        </View>
+      ) : (
+        /* 4. EUEE Sub-View */
+        <View className="mt-4">
+          <PracticeTab
+            mode="euee"
+            subject={params.subject ?? 'mathematics'}
+            grade="exam_prep"
+            resumeIndex={Number.isFinite(parsedResumeIndex) ? parsedResumeIndex : undefined}
+          />
         </View>
       )}
+
+      {/* Compact Grade ▾ Dropdown Modal for Library */}
+      <Modal
+        visible={gradeMenuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setGradeMenuOpen(false)}>
+        <View className="flex-1 items-center justify-center bg-black/50 px-6">
+          <SurfaceCard className="w-full max-w-xs gap-2 p-4">
+            <View
+              style={{ borderBottomColor: colors.border }}
+              className="flex-row items-center justify-between border-b pb-2">
+              <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
+                Select Grade
+              </Text>
+              <SpringPressable
+                onPress={() => setGradeMenuOpen(false)}
+                style={{ backgroundColor: colors.inputBg }}
+                className="h-8 w-8 items-center justify-center rounded-full">
+                <X size={16} color={colors.text} />
+              </SpringPressable>
+            </View>
+            {GRADES.map((g) => {
+              const active = libraryGrade === g.id;
+              return (
+                <SpringPressable
+                  key={g.id}
+                  onPress={() => {
+                    userPickedGradeRef.current = true;
+                    setLibraryGrade(g.id);
+                    setGradeMenuOpen(false);
+                  }}
+                  style={{ backgroundColor: active ? colors.accent : colors.inputBg }}
+                  className="flex-row items-center justify-between rounded-xl px-3.5 py-3">
+                  <Text
+                    style={{ color: active ? '#FFFFFF' : colors.text }}
+                    className="font-jakarta-semibold text-sm">
+                    {g.label}
+                  </Text>
+                </SpringPressable>
+              );
+            })}
+          </SurfaceCard>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }

@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { BookOpen, Check, Clock, Compass, GraduationCap } from 'lucide-react-native';
-import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { GRADES } from '@/constants/curriculum';
+import { getPendingReferralCode, registerPendingReferral } from '@/lib/referrals';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
 import type { GradeLevel, StudyStream } from '@/types/database';
@@ -33,17 +34,25 @@ const DAILY_GOALS = [
 
 export default function OnboardingScreen() {
   const router = useRouter();
-  const { profile, refreshProfile, isOnline } = useApp();
+  const { session, profile, refreshProfile, isOnline } = useApp();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [grade, setGrade] = useState<GradeLevel>(profile?.grade ?? '12');
   const [stream, setStream] = useState<StudyStream>(profile?.stream ?? 'natural');
   const [goalMinutes, setGoalMinutes] = useState<number>(profile?.daily_goal_minutes ?? 60);
+  const [referralCode, setReferralCode] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  useEffect(() => {
+    void getPendingReferralCode().then((code) => {
+      if (code) setReferralCode(code);
+    });
+  }, []);
+
   async function handleFinish() {
-    if (!profile?.id) return;
+    const userId = profile?.id ?? session?.user?.id;
+    if (!userId) return;
     if (!isOnline) {
       setErrorMsg('Please connect to the internet once to save your learning profile.');
       return;
@@ -51,21 +60,38 @@ export default function OnboardingScreen() {
 
     setSaving(true);
     setErrorMsg('');
+    const metaName =
+      typeof session?.user?.user_metadata?.full_name === 'string'
+        ? session.user.user_metadata.full_name
+        : '';
+    const displayName = profile?.full_name || metaName || 'Student';
     const { error } = await supabase
       .from('profiles')
-      .update({
-        grade,
-        stream,
-        daily_goal_minutes: goalMinutes,
-      })
-      .eq('id', profile.id);
+      .upsert(
+        {
+          id: userId,
+          email: profile?.email || session?.user?.email || '',
+          full_name: displayName,
+          nickname: profile?.nickname || displayName,
+          role: profile?.role ?? 'student',
+          grade,
+          stream,
+          daily_goal_minutes: goalMinutes,
+        },
+        { onConflict: 'id' }
+      );
 
-    setSaving(false);
     if (error) {
+      setSaving(false);
       setErrorMsg(error.message);
       return;
     }
 
+    if (referralCode.trim()) {
+      await registerPendingReferral(userId, referralCode.trim());
+    }
+
+    setSaving(false);
     await refreshProfile();
     router.replace('/(student)/today');
   }
@@ -214,6 +240,20 @@ export default function OnboardingScreen() {
               <Text className="text-xs text-red-700">{errorMsg}</Text>
             </View>
           ) : null}
+
+          <View className="mt-5">
+            <Text className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Referral Code (Optional)
+            </Text>
+            <TextInput
+              className="min-h-[48px] rounded-xl border border-slate-200 bg-white px-4 text-sm uppercase tracking-wider text-slate-900"
+              placeholder="Got an invite code from a friend?"
+              placeholderTextColor="#94A3B8"
+              autoCapitalize="characters"
+              value={referralCode}
+              onChangeText={setReferralCode}
+            />
+          </View>
 
           <View className="mt-auto flex-row gap-3 pt-6">
             <Pressable

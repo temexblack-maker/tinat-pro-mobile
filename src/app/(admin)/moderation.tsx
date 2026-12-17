@@ -1,7 +1,7 @@
 import { CheckCircle2, Search, XCircle } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { isProTier, normalizeAppSettings } from '@/lib/app-settings';
+import { Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { isProfilePro, normalizeAppSettings } from '@/lib/app-settings';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
 import type { AppSettings, Profile, SubscriptionTier } from '@/types/database';
@@ -27,34 +27,47 @@ export default function AdminModerationScreen() {
   // Users
   const [userQuery, setUserQuery] = useState('');
   const [users, setUsers] = useState<Profile[]>([]);
-  // Settings
-  const [proPriceEtb, setProPriceEtb] = useState('300');
-  const [basicDailyAiLimit, setBasicDailyAiLimit] = useState('2');
-  const [proDailyAiLimit, setProDailyAiLimit] = useState('20');
-  const [dailyAiBudget, setDailyAiBudget] = useState('500');
-  const [maxPdfPages, setMaxPdfPages] = useState('30');
-  const [telebirrAcct, setTelebirrAcct] = useState('');
-  const [cbeAcct, setCbeAcct] = useState('');
+
+  // Pricing & Referrals (app_settings id = 1)
+  const [settingsRowId, setSettingsRowId] = useState<string | number>(1);
+  const [proMonthlyPriceEtb, setProMonthlyPriceEtb] = useState('100');
+  const [referralRewardEtb, setReferralRewardEtb] = useState('10');
+  const [proDurationDays, setProDurationDays] = useState('30');
+  const [freeAiTutorLimit, setFreeAiTutorLimit] = useState('3');
+  const [freeAiQuizLimit, setFreeAiQuizLimit] = useState('1');
+  const [telebirrNumber, setTelebirrNumber] = useState('');
+  const [telebirrName, setTelebirrName] = useState('');
+  const [cbeBirrNumber, setCbeBirrNumber] = useState('');
+  const [referralsEnabled, setReferralsEnabled] = useState(true);
 
   const loadData = useCallback(async () => {
-    const [rRes, uRes, sRes] = await Promise.all([
+    const [rRes, uRes, sResOne] = await Promise.all([
       supabase.from('reports').select('*').order('created_at', { ascending: false }).limit(40),
-      supabase.from('profiles').select('*').order('created_at', { ascending: false }).limit(40),
-      supabase.from('app_settings').select('*').eq('id', 'global').maybeSingle(),
+      supabase.from('profiles').select('*').order('created_at', { ascending: false }).limit(60),
+      supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
     ]);
+
+    let sData = sResOne.data;
+    if (!sData) {
+      const fallback = await supabase.from('app_settings').select('*').limit(1).maybeSingle();
+      sData = fallback.data;
+    }
 
     if (rRes.data) setReports(rRes.data as ReportItem[]);
     if (uRes.data) setUsers(uRes.data as Profile[]);
-    if (sRes.data) {
-      const raw = sRes.data as AppSettings;
+    if (sData) {
+      const raw = sData as AppSettings;
       const norm = normalizeAppSettings(raw);
-      setProPriceEtb(String(norm.proPriceEtb));
-      setBasicDailyAiLimit(String(norm.basicDailyAiLimit));
-      setProDailyAiLimit(String(norm.proDailyAiLimit));
-      setDailyAiBudget(String(norm.dailyAiBudget));
-      setMaxPdfPages(String(norm.maxPdfPages));
-      setTelebirrAcct(norm.telebirrAccount);
-      setCbeAcct(norm.cbeAccount);
+      setSettingsRowId(norm.settingsRowId);
+      setProMonthlyPriceEtb(String(norm.proMonthlyPriceEtb));
+      setReferralRewardEtb(String(norm.referralRewardEtb));
+      setProDurationDays(String(norm.proDurationDays));
+      setFreeAiTutorLimit(String(norm.freeAiTutorDailyLimit));
+      setFreeAiQuizLimit(String(norm.freeAiQuizDailyLimit));
+      setTelebirrNumber(norm.telebirrNumber);
+      setTelebirrName(norm.telebirrName);
+      setCbeBirrNumber(norm.cbeBirrNumber);
+      setReferralsEnabled(norm.referralsEnabled);
     }
   }, []);
 
@@ -83,16 +96,35 @@ export default function AdminModerationScreen() {
 
   async function updateUserTier(userId: string, nextTier: SubscriptionTier) {
     const previousUsers = users;
+    const nextIsPro = nextTier === 'pro';
+    const days = Math.max(1, Number.parseInt(proDurationDays, 10) || 30);
+    const expiresAt = nextIsPro
+      ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+      : null;
+
     setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, tier: nextTier } : u))
+      prev.map((u) =>
+        u.id === userId
+          ? {
+              ...u,
+              tier: nextTier,
+              is_pro: nextIsPro,
+              pro_expires_at: expiresAt,
+              tier_expires_at: expiresAt,
+            }
+          : u
+      )
     );
-    setStatusMsg(
-      `Updated user plan to ${nextTier === 'pro' ? 'PRO' : 'BASIC (FREE)'}.`
-    );
+    setStatusMsg(`Updated user plan to ${nextIsPro ? 'PRO' : 'BASIC (FREE)'}.`);
 
     const { error } = await supabase
       .from('profiles')
-      .update({ tier: nextTier })
+      .update({
+        tier: nextTier,
+        is_pro: nextIsPro,
+        pro_expires_at: expiresAt,
+        tier_expires_at: expiresAt,
+      })
       .eq('id', userId);
 
     if (error) {
@@ -106,43 +138,36 @@ export default function AdminModerationScreen() {
       action: 'tier_updated',
       entity_type: 'profiles',
       entity_id: userId,
-      metadata: { tier: nextTier },
+      metadata: { tier: nextTier, is_pro: nextIsPro },
     });
   }
 
   async function saveSettings() {
-    const parsedPrice = Math.max(1, Number.parseInt(proPriceEtb, 10) || 300);
-    const parsedBasicLimit = Math.max(0, Number.parseInt(basicDailyAiLimit, 10) || 2);
-    const parsedProLimit = Math.max(1, Number.parseInt(proDailyAiLimit, 10) || 20);
-    const parsedBudget = Math.max(1, Number.parseInt(dailyAiBudget, 10) || 500);
-    const parsedMaxPages = Math.max(1, Number.parseInt(maxPdfPages, 10) || 30);
-    const cleanTelebirr = telebirrAcct.trim();
-    const cleanCbe = cbeAcct.trim();
+    const parsedPrice = Math.max(1, Number.parseInt(proMonthlyPriceEtb, 10) || 100);
+    const parsedReward = Math.max(0, Number.parseInt(referralRewardEtb, 10) || 10);
+    const parsedDuration = Math.max(1, Number.parseInt(proDurationDays, 10) || 30);
+    const parsedTutorLimit = Math.max(0, Number.parseInt(freeAiTutorLimit, 10) || 3);
+    const parsedQuizLimit = Math.max(0, Number.parseInt(freeAiQuizLimit, 10) || 1);
+    const cleanTelebirrNumber = telebirrNumber.trim();
+    const cleanTelebirrName = telebirrName.trim();
+    const cleanCbeNumber = cbeBirrNumber.trim();
 
-    const { error } = await supabase
-      .from('app_settings')
-      .upsert(
-        {
-          id: 'global',
-          pro_price_etb: parsedPrice,
-          basic_daily_ai_limit: parsedBasicLimit,
-          pro_daily_ai_limit: parsedProLimit,
-          telebirr_account: cleanTelebirr,
-          cbe_account: cleanCbe,
-          daily_ai_budget: parsedBudget,
-          max_pdf_pages: parsedMaxPages,
-          plans: [
-            { tier: 'free', price: 0, period: 'forever', ai: parsedBasicLimit, live: 1 },
-            { tier: 'pro', price: parsedPrice, period: 'monthly', ai: parsedProLimit, live: 10 },
-          ],
-          payment_instructions: {
-            telebirr: { label: 'Telebirr', account: cleanTelebirr },
-            cbe: { label: 'CBE', account: cleanCbe },
-          },
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
+    const { error } = await supabase.from('app_settings').upsert(
+      {
+        id: settingsRowId,
+        pro_monthly_price_etb: parsedPrice,
+        referral_reward_etb: parsedReward,
+        pro_duration_days: parsedDuration,
+        free_ai_tutor_daily_limit: parsedTutorLimit,
+        free_ai_quiz_daily_limit: parsedQuizLimit,
+        telebirr_number: cleanTelebirrNumber,
+        telebirr_name: cleanTelebirrName,
+        cbe_birr_number: cleanCbeNumber,
+        referrals_enabled: referralsEnabled,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
 
     if (error) {
       setStatusMsg(error.message);
@@ -150,7 +175,7 @@ export default function AdminModerationScreen() {
     }
 
     await refreshSettings();
-    setStatusMsg('Pricing, AI limits & payment accounts saved.');
+    setStatusMsg('Pricing, referrals & payment settings saved live.');
   }
 
   const filteredUsers = users.filter(
@@ -171,7 +196,7 @@ export default function AdminModerationScreen() {
           [
             ['reports', 'Reports'],
             ['users', 'Users'],
-            ['settings', 'Settings'],
+            ['settings', 'Pricing & Referrals'],
           ] as [ModTab, string][]
         ).map(([key, label]) => (
           <Pressable
@@ -193,7 +218,7 @@ export default function AdminModerationScreen() {
         <View className="mt-4 gap-3">
           {reports.length > 0 ? (
             reports.map((r) => (
-              <View key={r.id} className="rounded-2xl border border-slate-200 bg-white p-4 gap-2">
+              <View key={r.id} className="gap-2 rounded-2xl border border-slate-200 bg-white p-4">
                 <View className="flex-row items-center justify-between">
                   <Text className="text-xs font-bold uppercase text-[#2563EB]">
                     {r.target_type}
@@ -207,13 +232,13 @@ export default function AdminModerationScreen() {
                   <View className="mt-1 flex-row gap-2">
                     <Pressable
                       onPress={() => void resolveReport(r.id, 'resolved')}
-                      className="flex-1 min-h-[40px] flex-row items-center justify-center gap-1 rounded-xl bg-[#16A34A]">
+                      className="min-h-[40px] flex-1 flex-row items-center justify-center gap-1 rounded-xl bg-[#16A34A]">
                       <CheckCircle2 size={14} color="#FFFFFF" />
                       <Text className="text-xs font-bold text-white">Resolve</Text>
                     </Pressable>
                     <Pressable
                       onPress={() => void resolveReport(r.id, 'dismissed')}
-                      className="flex-1 min-h-[40px] flex-row items-center justify-center gap-1 rounded-xl bg-slate-200">
+                      className="min-h-[40px] flex-1 flex-row items-center justify-center gap-1 rounded-xl bg-slate-200">
                       <XCircle size={14} color="#334155" />
                       <Text className="text-xs font-bold text-slate-700">Dismiss</Text>
                     </Pressable>
@@ -241,9 +266,9 @@ export default function AdminModerationScreen() {
           </View>
 
           {filteredUsers.map((u) => {
-            const userIsPro = isProTier(u.tier);
+            const userIsPro = isProfilePro(u);
             return (
-              <View key={u.id} className="rounded-2xl border border-slate-200 bg-white p-4 gap-2">
+              <View key={u.id} className="gap-2 rounded-2xl border border-slate-200 bg-white p-4">
                 <View className="flex-row items-center justify-between">
                   <View className="flex-1 pr-2">
                     <Text className="text-sm font-bold text-[#0F1E36]">
@@ -281,89 +306,122 @@ export default function AdminModerationScreen() {
           })}
         </View>
       ) : (
-        <View className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 gap-3">
+        <View className="mt-4 gap-3.5 rounded-2xl border border-slate-200 bg-white p-4">
           <Text className="text-base font-bold text-[#0F1E36]">
-            Pricing, AI Limits &amp; Payment Accounts
+            Pricing &amp; Referrals (Live Remote Config)
           </Text>
-          <View>
-            <Text className="mb-1 text-xs font-semibold text-slate-600">Pro Price (ETB)</Text>
-            <TextInput
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-              keyboardType="numeric"
-              value={proPriceEtb}
-              onChangeText={setProPriceEtb}
-            />
-          </View>
+
           <View className="flex-row gap-3">
             <View className="flex-1">
               <Text className="mb-1 text-xs font-semibold text-slate-600">
-                Basic Daily AI Limit
+                Pro Monthly Price (ETB)
               </Text>
               <TextInput
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
                 keyboardType="numeric"
-                value={basicDailyAiLimit}
-                onChangeText={setBasicDailyAiLimit}
+                value={proMonthlyPriceEtb}
+                onChangeText={setProMonthlyPriceEtb}
               />
             </View>
             <View className="flex-1">
               <Text className="mb-1 text-xs font-semibold text-slate-600">
-                Pro Daily AI Limit
+                Referral Reward (ETB)
               </Text>
               <TextInput
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
                 keyboardType="numeric"
-                value={proDailyAiLimit}
-                onChangeText={setProDailyAiLimit}
+                value={referralRewardEtb}
+                onChangeText={setReferralRewardEtb}
               />
             </View>
           </View>
+
           <View>
-            <Text className="mb-1 text-xs font-semibold text-slate-600">Telebirr Account</Text>
+            <Text className="mb-1 text-xs font-semibold text-slate-600">
+              Pro Duration (Days)
+            </Text>
             <TextInput
               className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-              placeholder="e.g. 0911xxxxxx (Tinat Pro)"
-              placeholderTextColor="#94A3B8"
-              value={telebirrAcct}
-              onChangeText={setTelebirrAcct}
+              keyboardType="numeric"
+              value={proDurationDays}
+              onChangeText={setProDurationDays}
             />
           </View>
+
+          <View className="flex-row gap-3">
+            <View className="flex-1">
+              <Text className="mb-1 text-xs font-semibold text-slate-600">
+                Free AI Tutor Daily Limit
+              </Text>
+              <TextInput
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                keyboardType="numeric"
+                value={freeAiTutorLimit}
+                onChangeText={setFreeAiTutorLimit}
+              />
+            </View>
+            <View className="flex-1">
+              <Text className="mb-1 text-xs font-semibold text-slate-600">
+                Free AI Quiz Daily Limit
+              </Text>
+              <TextInput
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                keyboardType="numeric"
+                value={freeAiQuizLimit}
+                onChangeText={setFreeAiQuizLimit}
+              />
+            </View>
+          </View>
+
           <View>
-            <Text className="mb-1 text-xs font-semibold text-slate-600">CBE Account</Text>
+            <Text className="mb-1 text-xs font-semibold text-slate-600">Telebirr Number</Text>
+            <TextInput
+              className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+              placeholder="e.g. 0911xxxxxx"
+              placeholderTextColor="#94A3B8"
+              value={telebirrNumber}
+              onChangeText={setTelebirrNumber}
+            />
+          </View>
+
+          <View>
+            <Text className="mb-1 text-xs font-semibold text-slate-600">
+              Telebirr Account Name
+            </Text>
+            <TextInput
+              className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+              placeholder="e.g. Temesgen Wondimu"
+              placeholderTextColor="#94A3B8"
+              value={telebirrName}
+              onChangeText={setTelebirrName}
+            />
+          </View>
+
+          <View>
+            <Text className="mb-1 text-xs font-semibold text-slate-600">CBE Birr Number</Text>
             <TextInput
               className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
               placeholder="e.g. 1000xxxxxxxxx"
               placeholderTextColor="#94A3B8"
-              value={cbeAcct}
-              onChangeText={setCbeAcct}
+              value={cbeBirrNumber}
+              onChangeText={setCbeBirrNumber}
             />
           </View>
-          <View className="flex-row gap-3">
-            <View className="flex-1">
-              <Text className="mb-1 text-xs font-semibold text-slate-600">
-                Daily AI Operating Budget
+
+          <View className="flex-row items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <View className="flex-1 pr-3">
+              <Text className="text-xs font-bold text-[#0F1E36]">Referrals Enabled</Text>
+              <Text className="text-[11px] text-slate-500">
+                Kill-switch for Invite &amp; Earn rewards and redemptions.
               </Text>
-              <TextInput
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-                keyboardType="numeric"
-                value={dailyAiBudget}
-                onChangeText={setDailyAiBudget}
-              />
             </View>
-            <View className="flex-1">
-              <Text className="mb-1 text-xs font-semibold text-slate-600">Max PDF Pages</Text>
-              <TextInput
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-                keyboardType="numeric"
-                value={maxPdfPages}
-                onChangeText={setMaxPdfPages}
-              />
-            </View>
+            <Switch value={referralsEnabled} onValueChange={setReferralsEnabled} />
           </View>
+
           <Pressable
-            onPress={saveSettings}
+            onPress={() => void saveSettings()}
             className="min-h-[48px] items-center justify-center rounded-xl bg-[#2563EB]">
-            <Text className="text-sm font-semibold text-white">Save Global Settings</Text>
+            <Text className="text-sm font-semibold text-white">Save Pricing &amp; Referrals</Text>
           </Pressable>
         </View>
       )}

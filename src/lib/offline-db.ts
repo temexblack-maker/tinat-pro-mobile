@@ -30,6 +30,7 @@ export async function getOfflineDb(): Promise<SQLite.SQLiteDatabase> {
           title TEXT NOT NULL,
           subject TEXT,
           scheduled_date TEXT NOT NULL,
+          scheduled_time TEXT,
           duration_minutes INTEGER NOT NULL DEFAULT 30,
           source TEXT NOT NULL DEFAULT 'manual',
           completed INTEGER NOT NULL DEFAULT 0,
@@ -113,6 +114,8 @@ export async function getOfflineDb(): Promise<SQLite.SQLiteDatabase> {
           subject TEXT NOT NULL,
           grade TEXT NOT NULL,
           topic TEXT NOT NULL,
+          chapter TEXT,
+          exam_year INTEGER,
           question TEXT NOT NULL,
           options_json TEXT NOT NULL,
           correct_index INTEGER NOT NULL,
@@ -136,11 +139,55 @@ export async function getOfflineDb(): Promise<SQLite.SQLiteDatabase> {
           key TEXT PRIMARY KEY NOT NULL,
           value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS mistake_bank (
+          id TEXT PRIMARY KEY NOT NULL,
+          user_id TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          question TEXT NOT NULL,
+          options_json TEXT NOT NULL,
+          correct_index INTEGER NOT NULL DEFAULT 0,
+          user_wrong_index INTEGER NOT NULL DEFAULT 0,
+          explanation TEXT NOT NULL DEFAULT '',
+          mastered INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS topic_mastery (
+          id TEXT PRIMARY KEY NOT NULL,
+          user_id TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          topic TEXT NOT NULL,
+          correct_count INTEGER NOT NULL DEFAULT 0,
+          total_count INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_topic_mastery_user_subj_topic
+          ON topic_mastery (user_id, subject, topic);
       `);
 
-      // Safe migration for existing installs created before is_downloaded was added
+      // Purge any legacy Software Engineering sample flashcards
+      await db
+        .execAsync(
+          `DELETE FROM flashcards WHERE front LIKE '%UML%' OR front LIKE '%OCL%' OR front LIKE '%Business Entity%' OR back LIKE '%UML%' OR back LIKE '%OCL%' OR back LIKE '%Business Entity%';`
+        )
+        .catch(() => {});
+
+      // Safe migrations for existing installs
       await db
         .execAsync(`ALTER TABLE saved_materials ADD COLUMN is_downloaded INTEGER NOT NULL DEFAULT 0;`)
+        .catch(() => {});
+      await db
+        .execAsync(`ALTER TABLE study_tasks ADD COLUMN scheduled_time TEXT;`)
+        .catch(() => {});
+      await db
+        .execAsync(`ALTER TABLE practice_questions_cache ADD COLUMN chapter TEXT;`)
+        .catch(() => {});
+      await db
+        .execAsync(`ALTER TABLE practice_questions_cache ADD COLUMN exam_year INTEGER;`)
         .catch(() => {});
 
       return db;

@@ -1,32 +1,42 @@
-import {
-  AudioSession,
-  isTrackReference,
-  LiveKitRoom,
-  useLocalParticipant,
-  useParticipants,
-  useTracks,
-  VideoTrack,
-} from '@livekit/react-native';
-import { Track } from 'livekit-client';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Flag, Mic, MicOff, PhoneOff, Video, VideoOff } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, ScrollView, Text, View } from 'react-native';
-import { SpringPressable } from '@/components/ui/AnimatedPrimitives';
-import { TINAT_LIVEKIT_ROOM_OPTIONS } from '@/lib/livekit';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { BootFallbackView } from '@/components/BootFallbackView';
+import { SpringPressable, SurfaceCard } from '@/components/ui/AnimatedPrimitives';
+import {
+  ensureLiveKitGlobals,
+  getLiveKitModule,
+  getLiveKitRoomOptions,
+  type LiveKitModule,
+} from '@/lib/livekit';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
 
 function StudyRoomStage({
+  livekit,
   roomCode,
   title,
   onLeave,
 }: {
+  livekit: LiveKitModule;
   roomCode: string;
   title: string;
   onLeave: () => void;
 }) {
   const { session } = useApp();
+  const {
+    isTrackReference,
+    useLocalParticipant,
+    useParticipants,
+    useTracks,
+    VideoTrack,
+  } = livekit;
+
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { Track } = require('livekit-client') as typeof import('livekit-client');
+
   const participants = useParticipants();
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
   const cameraTracks = useTracks([Track.Source.Camera], { onlySubscribed: false });
@@ -183,6 +193,7 @@ function StudyRoomStage({
 
 export default function LiveStudyRoomScreen() {
   const router = useRouter();
+  const { loading: authLoading, session, forceUnblockLoading, signOut } = useApp();
   const params = useLocalSearchParams<{
     token?: string;
     wsUrl?: string;
@@ -190,45 +201,146 @@ export default function LiveStudyRoomScreen() {
     title?: string;
   }>();
 
-  useEffect(() => {
-    AudioSession.startAudioSession().catch(() => {});
-    return () => {
-      AudioSession.stopAudioSession().catch(() => {});
-    };
+  const [connectionError, setConnectionError] = useState('');
+  const hasConnectedRef = useRef(false);
+  const leavingExplicitlyRef = useRef(false);
+
+  const livekit = useMemo(() => {
+    const ok = ensureLiveKitGlobals();
+    return ok ? getLiveKitModule() : null;
   }, []);
 
-  if (!params.token || !params.wsUrl) {
+  const roomOptions = useMemo(() => (livekit ? getLiveKitRoomOptions() : undefined), [livekit]);
+
+  useEffect(() => {
+    if (!livekit) return;
+    livekit.AudioSession.startAudioSession().catch(() => {});
+    return () => {
+      livekit.AudioSession.stopAudioSession().catch(() => {});
+    };
+  }, [livekit]);
+
+  if (authLoading) {
     return (
-      <View className="flex-1 items-center justify-center bg-[#0F1E36] px-6">
-        <Text className="font-jakarta-bold text-base text-white">Room session missing</Text>
-        <SpringPressable
-          onPress={() => router.replace('/(student)/focus')}
-          className="mt-4 rounded-xl bg-[#2563EB] px-5 py-3">
-          <Text className="font-jakarta-semibold text-sm text-white">Back to Focus</Text>
-        </SpringPressable>
-      </View>
+      <BootFallbackView
+        statusText="Checking session..."
+        onContinueAnyway={forceUnblockLoading}
+        onSignOut={() => void signOut()}
+      />
     );
   }
 
+  if (!session) {
+    return <Redirect href="/(auth)/sign-in" />;
+  }
+
+  if (!livekit) {
+    return (
+      <SafeAreaView className="flex-1 bg-[#F4F6FB]" edges={['top']}>
+        <View className="flex-1 items-center justify-center px-6">
+          <SurfaceCard className="w-full max-w-sm items-center p-6">
+            <View className="h-12 w-12 items-center justify-center rounded-2xl bg-blue-50">
+              <VideoOff size={24} color="#2563EB" />
+            </View>
+            <Text className="mt-4 text-center font-jakarta-bold text-base text-[#0F1E36]">
+              Live video rooms require the installed Tinat Pro APK
+            </Text>
+            <Text className="mt-2 text-center font-jakarta text-xs leading-5 text-slate-500">
+              Expo Go does not include native WebRTC support. Open the installed Tinat Pro app to join live video study rooms.
+            </Text>
+            <SpringPressable
+              onPress={() => (router.canGoBack() ? router.back() : router.replace('/(student)/focus'))}
+              className="mt-5 min-h-[44px] w-full items-center justify-center rounded-xl bg-[#2563EB]">
+              <Text className="font-jakarta-semibold text-sm text-white">Back to Focus</Text>
+            </SpringPressable>
+          </SurfaceCard>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!params.token || !params.wsUrl) {
+    return (
+      <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top']}>
+        <View className="flex-1 items-center justify-center px-6">
+          <Text className="font-jakarta-bold text-base text-white">Room session missing</Text>
+          <SpringPressable
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(student)/focus'))}
+            className="mt-4 rounded-xl bg-[#2563EB] px-5 py-3">
+            <Text className="font-jakarta-semibold text-sm text-white">Back to Focus</Text>
+          </SpringPressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (connectionError) {
+    return (
+      <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top']}>
+        <View className="flex-1 items-center justify-center px-6">
+          <SurfaceCard className="w-full max-w-sm items-center p-6">
+            <Text className="text-center font-jakarta-bold text-base text-[#0F1E36]">
+              Unable to connect to Study Room
+            </Text>
+            <Text className="mt-2 text-center font-jakarta text-xs leading-5 text-slate-600">
+              {connectionError}
+            </Text>
+            <SpringPressable
+              onPress={() => (router.canGoBack() ? router.back() : router.replace('/(student)/focus'))}
+              className="mt-5 min-h-[44px] w-full items-center justify-center rounded-xl bg-[#2563EB]">
+              <Text className="font-jakarta-semibold text-sm text-white">Back to Focus</Text>
+            </SpringPressable>
+          </SurfaceCard>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const { LiveKitRoom } = livekit;
+
   return (
-    <LiveKitRoom
-      serverUrl={params.wsUrl}
-      token={params.token}
-      connect={true}
-      audio={true}
-      video={false}
-      options={TINAT_LIVEKIT_ROOM_OPTIONS}
-      onError={(err) => {
-        Alert.alert('Connection issue', err.message);
-      }}
-      onDisconnected={() => {
-        router.replace('/(student)/focus');
-      }}>
-      <StudyRoomStage
-        roomCode={params.roomCode ?? 'ROOM'}
-        title={params.title ?? 'Live Study Room'}
-        onLeave={() => router.replace('/(student)/focus')}
-      />
-    </LiveKitRoom>
+    <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top']}>
+      <LiveKitRoom
+        serverUrl={params.wsUrl}
+        token={params.token}
+        connect={true}
+        audio={true}
+        video={false}
+        options={roomOptions}
+        onConnected={() => {
+          hasConnectedRef.current = true;
+          setConnectionError('');
+        }}
+        onError={(err) => {
+          setConnectionError(err.message || 'Check your internet connection and try again.');
+        }}
+        onDisconnected={() => {
+          if (leavingExplicitlyRef.current || hasConnectedRef.current) {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(student)/focus');
+            }
+          } else {
+            setConnectionError(
+              'Disconnected before joining the room. Check your mobile data and try again.'
+            );
+          }
+        }}>
+        <StudyRoomStage
+          livekit={livekit}
+          roomCode={params.roomCode ?? 'ROOM'}
+          title={params.title ?? 'Live Study Room'}
+          onLeave={() => {
+            leavingExplicitlyRef.current = true;
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(student)/focus');
+            }
+          }}
+        />
+      </LiveKitRoom>
+    </SafeAreaView>
   );
 }

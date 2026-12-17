@@ -6,6 +6,7 @@ import type {
   Flashcard,
   FocusSession,
   LearningContent,
+  MistakeBankItem,
   PracticeQuestion,
   StudyNote,
   StudyTask,
@@ -115,12 +116,13 @@ async function pullUserTables(db: SQLiteDatabase, userId: string): Promise<numbe
         if (item.updated_at > maxTs) maxTs = item.updated_at;
         if (queued.has(item.id)) continue;
         await db.runAsync(
-          `INSERT INTO study_tasks (id, user_id, title, subject, scheduled_date, duration_minutes, source, completed, completed_at, updated_at, deleted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO study_tasks (id, user_id, title, subject, scheduled_date, scheduled_time, duration_minutes, source, completed, completed_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              subject = excluded.subject,
              scheduled_date = excluded.scheduled_date,
+             scheduled_time = excluded.scheduled_time,
              duration_minutes = excluded.duration_minutes,
              source = excluded.source,
              completed = excluded.completed,
@@ -133,6 +135,7 @@ async function pullUserTables(db: SQLiteDatabase, userId: string): Promise<numbe
           item.title,
           item.subject,
           item.scheduled_date,
+          item.scheduled_time ?? null,
           item.duration_minutes,
           item.source,
           item.completed ? 1 : 0,
@@ -342,6 +345,57 @@ async function pullUserTables(db: SQLiteDatabase, userId: string): Promise<numbe
     }
   }
 
+  // 6. mistake_bank
+  {
+    const cursorKey = `cursor:${userId}:mistake_bank`;
+    const since = await getCursor(db, cursorKey);
+    const { data, error } = await supabase
+      .from('mistake_bank')
+      .select('*')
+      .eq('user_id', userId)
+      .gt('updated_at', since)
+      .order('updated_at', { ascending: true })
+      .limit(500);
+
+    if (!error && data && data.length > 0) {
+      const queued = await getQueuedIds(db, 'mistake_bank');
+      let maxTs = since;
+      for (const item of data as MistakeBankItem[]) {
+        if (item.updated_at > maxTs) maxTs = item.updated_at;
+        if (queued.has(item.id)) continue;
+        await db.runAsync(
+          `INSERT INTO mistake_bank (id, user_id, subject, question, options_json, correct_index, user_wrong_index, explanation, mastered, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             subject = excluded.subject,
+             question = excluded.question,
+             options_json = excluded.options_json,
+             correct_index = excluded.correct_index,
+             user_wrong_index = excluded.user_wrong_index,
+             explanation = excluded.explanation,
+             mastered = excluded.mastered,
+             updated_at = excluded.updated_at,
+             deleted_at = excluded.deleted_at
+           WHERE excluded.updated_at >= mistake_bank.updated_at`,
+          item.id,
+          item.user_id,
+          item.subject,
+          item.question,
+          JSON.stringify(item.options ?? []),
+          item.correct_index ?? 0,
+          item.user_wrong_index ?? 0,
+          item.explanation ?? '',
+          item.mastered ? 1 : 0,
+          item.created_at ?? item.updated_at,
+          item.updated_at,
+          item.deleted_at ?? null
+        );
+        pulled += 1;
+      }
+      await setCursor(db, cursorKey, maxTs);
+    }
+  }
+
   return pulled;
 }
 
@@ -404,12 +458,14 @@ async function pullPublicCurriculum(db: SQLiteDatabase): Promise<number> {
     for (const q of qData as PracticeQuestion[]) {
       if (q.updated_at > maxTs) maxTs = q.updated_at;
       await db.runAsync(
-        `INSERT INTO practice_questions_cache (id, subject, grade, topic, question, options_json, correct_index, explanation, is_exam_question, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO practice_questions_cache (id, subject, grade, topic, chapter, exam_year, question, options_json, correct_index, explanation, is_exam_question, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            subject = excluded.subject,
            grade = excluded.grade,
            topic = excluded.topic,
+           chapter = excluded.chapter,
+           exam_year = excluded.exam_year,
            question = excluded.question,
            options_json = excluded.options_json,
            correct_index = excluded.correct_index,
@@ -420,6 +476,8 @@ async function pullPublicCurriculum(db: SQLiteDatabase): Promise<number> {
         q.subject,
         q.grade,
         q.topic,
+        q.chapter ?? null,
+        q.exam_year ?? null,
         q.question,
         JSON.stringify(q.options),
         q.correct_index,

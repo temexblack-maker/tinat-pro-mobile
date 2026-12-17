@@ -29,6 +29,7 @@ import {
 } from '@/lib/student-repo';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
+import { useAppTheme } from '@/providers/ThemeProvider';
 import type { StudyNote } from '@/types/database';
 
 interface AiNotesJobResponse {
@@ -43,6 +44,7 @@ interface AiNotesJobResponse {
 
 export function NotesTab() {
   const router = useRouter();
+  const { colors, isDark } = useAppTheme();
   const { session, profile, appSettings, isOnline, dataVersion, notifyLocalChange } = useApp();
   const userId = session?.user?.id;
   const proActive = isProTier(profile?.tier);
@@ -193,20 +195,29 @@ export function NotesTab() {
     <View className="gap-4">
       {proActive ? (
         <AnimatedSection index={0}>
-          <SurfaceCard className="border-blue-100 bg-blue-50/60 p-4">
+          <SurfaceCard
+            style={{
+              backgroundColor: isDark ? '#101F3B' : 'rgba(239, 246, 255, 0.7)',
+              borderColor: isDark ? '#1E3A8A' : '#DBEAFE',
+            }}
+            className="p-4">
             <View className="flex-row items-center gap-2">
-              <View className="h-8 w-8 items-center justify-center rounded-lg bg-blue-100">
-                <Sparkles size={17} color="#2563EB" />
+              <View
+                style={{ backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }}
+                className="h-8 w-8 items-center justify-center rounded-lg">
+                <Sparkles size={17} color={colors.accent} />
               </View>
-              <Text className="flex-1 font-jakarta-bold text-sm text-[#0F1E36]">
+              <Text style={{ color: colors.text }} className="flex-1 font-jakarta-bold text-sm">
                 Turn notes &amp; PDFs into understanding
               </Text>
             </View>
-            <Text className="mt-1.5 font-jakarta text-xs leading-4 text-slate-600">
+            <Text style={{ color: colors.textSecondary }} className="mt-1.5 font-jakarta text-xs leading-4">
               Pick a subject below, then upload a private PDF or TXT file to extract summaries, formulas, and flashcards.
             </Text>
 
-            <Text className="mt-3 font-jakarta-semibold text-[11px] uppercase tracking-wider text-slate-500">
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="mt-3 font-jakarta-semibold text-[11px] uppercase tracking-wider">
               1. Pick Note Subject
             </Text>
             <ScrollView
@@ -217,15 +228,14 @@ export function NotesTab() {
               <View className="flex-row gap-1.5">
                 <SpringPressable
                   onPress={() => setSubject('general')}
-                  className={`rounded-full px-3 py-1.5 ${
-                    subject === 'general'
-                      ? 'bg-[#0F1E36]'
-                      : 'border border-slate-200 bg-white'
-                  }`}>
+                  style={{
+                    backgroundColor: subject === 'general' ? colors.accent : colors.card,
+                    borderColor: subject === 'general' ? colors.accent : colors.border,
+                  }}
+                  className="rounded-full border px-3 py-1.5">
                   <Text
-                    className={`font-jakarta-semibold text-xs ${
-                      subject === 'general' ? 'text-white' : 'text-slate-700'
-                    }`}>
+                    style={{ color: subject === 'general' ? '#FFFFFF' : colors.text }}
+                    className="font-jakarta-semibold text-xs">
                     General
                   </Text>
                 </SpringPressable>
@@ -233,13 +243,14 @@ export function NotesTab() {
                   <SpringPressable
                     key={s.id}
                     onPress={() => setSubject(s.id)}
-                    className={`rounded-full px-3 py-1.5 ${
-                      subject === s.id ? 'bg-[#2563EB]' : 'border border-slate-200 bg-white'
-                    }`}>
+                    style={{
+                      backgroundColor: subject === s.id ? colors.accent : colors.card,
+                      borderColor: subject === s.id ? colors.accent : colors.border,
+                    }}
+                    className="rounded-full border px-3 py-1.5">
                     <Text
-                      className={`font-jakarta-semibold text-xs ${
-                        subject === s.id ? 'text-white' : 'text-slate-700'
-                      }`}>
+                      style={{ color: subject === s.id ? '#FFFFFF' : colors.text }}
+                      className="font-jakarta-semibold text-xs">
                       {s.name}
                     </Text>
                   </SpringPressable>
@@ -250,7 +261,8 @@ export function NotesTab() {
             <SpringPressable
               onPress={() => void handleGenerateFromDocument()}
               disabled={aiBusy}
-              className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl bg-[#2563EB] disabled:opacity-60">
+              style={{ backgroundColor: colors.accent }}
+              className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl disabled:opacity-60">
               {aiBusy ? (
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
@@ -263,7 +275,9 @@ export function NotesTab() {
               )}
             </SpringPressable>
             {aiMessage ? (
-              <Text className="mt-2 font-jakarta-medium text-xs text-[#0F1E36]">{aiMessage}</Text>
+              <Text style={{ color: colors.text }} className="mt-2 font-jakarta-medium text-xs">
+                {aiMessage}
+              </Text>
             ) : null}
           </SurfaceCard>
         </AnimatedSection>
@@ -282,7 +296,7 @@ export function NotesTab() {
               Upgrade to Pro for {appSettings.proPriceEtb} ETB to unlock this feature.
             </Text>
             <SpringPressable
-              onPress={() => router.push('/(student)/billing')}
+              onPress={() => router.push('/billing')}
               className="mt-3 min-h-[42px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#D9A441]">
               <Crown size={15} color="#0F1E36" />
               <Text className="font-jakarta-bold text-xs text-[#0F1E36]">Upgrade to Pro</Text>
@@ -292,12 +306,13 @@ export function NotesTab() {
       )}
 
       <View className="flex-row items-center justify-between">
-        <Text className="font-jakarta-bold text-base text-[#0F1E36]">
+        <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
           Your notes ({notes.length})
         </Text>
         <SpringPressable
           onPress={() => (composerOpen ? setComposerOpen(false) : openNew())}
-          className="flex-row items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-2">
+          style={{ backgroundColor: colors.accent }}
+          className="flex-row items-center gap-1.5 rounded-xl px-3 py-2">
           <FilePlus2 size={14} color="#FFFFFF" />
           <Text className="font-jakarta-semibold text-xs text-white">
             {composerOpen ? 'Cancel' : '+ New note'}
@@ -308,7 +323,12 @@ export function NotesTab() {
       {composerOpen ? (
         <SurfaceCard className="gap-3 p-4">
           <TextInput
-            className="min-h-[44px] rounded-xl border border-slate-200 bg-[#F4F6FB] px-3.5 font-jakarta-semibold text-sm text-slate-900"
+            style={{
+              backgroundColor: colors.inputBg,
+              borderColor: colors.border,
+              color: colors.text,
+            }}
+            className="min-h-[44px] rounded-xl border px-3.5 font-jakarta-semibold text-sm"
             placeholder="Note title"
             placeholderTextColor="#94A3B8"
             value={title}
@@ -321,13 +341,13 @@ export function NotesTab() {
             <View className="flex-row gap-2">
               <SpringPressable
                 onPress={() => setSubject('general')}
-                className={`rounded-full px-3 py-1.5 ${
-                  subject === 'general' ? 'bg-[#0F1E36]' : 'bg-[#F4F6FB]'
-                }`}>
+                style={{
+                  backgroundColor: subject === 'general' ? colors.accent : colors.inputBg,
+                }}
+                className="rounded-full px-3 py-1.5">
                 <Text
-                  className={`font-jakarta-medium text-xs ${
-                    subject === 'general' ? 'text-white' : 'text-slate-700'
-                  }`}>
+                  style={{ color: subject === 'general' ? '#FFFFFF' : colors.text }}
+                  className="font-jakarta-medium text-xs">
                   General
                 </Text>
               </SpringPressable>
@@ -335,13 +355,13 @@ export function NotesTab() {
                 <SpringPressable
                   key={s.id}
                   onPress={() => setSubject(s.id)}
-                  className={`rounded-full px-3 py-1.5 ${
-                    subject === s.id ? 'bg-[#2563EB]' : 'bg-[#F4F6FB]'
-                  }`}>
+                  style={{
+                    backgroundColor: subject === s.id ? colors.accent : colors.inputBg,
+                  }}
+                  className="rounded-full px-3 py-1.5">
                   <Text
-                    className={`font-jakarta-medium text-xs ${
-                      subject === s.id ? 'text-white' : 'text-slate-700'
-                    }`}>
+                    style={{ color: subject === s.id ? '#FFFFFF' : colors.text }}
+                    className="font-jakarta-medium text-xs">
                     {s.name}
                   </Text>
                 </SpringPressable>
@@ -349,7 +369,12 @@ export function NotesTab() {
             </View>
           </ScrollView>
           <TextInput
-            className="min-h-[130px] rounded-xl border border-slate-200 bg-[#F4F6FB] p-3.5 font-jakarta text-sm text-slate-900"
+            style={{
+              backgroundColor: colors.inputBg,
+              borderColor: colors.border,
+              color: colors.text,
+            }}
+            className="min-h-[130px] rounded-xl border p-3.5 font-jakarta text-sm"
             placeholder="Write formulas, key definitions, or summary points..."
             placeholderTextColor="#94A3B8"
             multiline
@@ -359,7 +384,8 @@ export function NotesTab() {
           />
           <SpringPressable
             onPress={handleSave}
-            className="min-h-[46px] items-center justify-center rounded-xl bg-[#2563EB]">
+            style={{ backgroundColor: colors.accent }}
+            className="min-h-[46px] items-center justify-center rounded-xl">
             <Text className="font-jakarta-semibold text-sm text-white">Save note</Text>
           </SpringPressable>
         </SurfaceCard>
@@ -373,8 +399,15 @@ export function NotesTab() {
               <AnimatedSection key={note.id} index={Math.min(idx, 6)}>
                 <SpringPressable
                   onPress={() => openEdit(note)}
-                  className="rounded-[18px] border border-slate-200 bg-white p-4"
-                  style={CARD_SHADOW}>
+                  className="rounded-[18px] border p-4"
+                  style={[
+                    CARD_SHADOW,
+                    {
+                      backgroundColor: colors.card,
+                      borderColor: colors.border,
+                      shadowColor: colors.shadowColor,
+                    },
+                  ]}>
                   <View className="flex-row items-start justify-between">
                     <View className="flex-1 pr-3">
                       <View
@@ -386,7 +419,7 @@ export function NotesTab() {
                           {formatSubjectLabel(note.subject)}
                         </Text>
                       </View>
-                      <Text className="mt-1.5 font-jakarta-bold text-sm text-[#0F1E36]">
+                      <Text style={{ color: colors.text }} className="mt-1.5 font-jakarta-bold text-sm">
                         {note.title}
                       </Text>
                     </View>
@@ -397,18 +430,19 @@ export function NotesTab() {
                         await notifyLocalChange();
                       }}
                       className="p-1.5">
-                      <Trash2 size={16} color="#94A3B8" />
+                      <Trash2 size={16} color={colors.textSecondary} />
                     </SpringPressable>
                   </View>
                   {note.content ? (
                     <Text
                       numberOfLines={3}
-                      className="mt-2 font-jakarta text-xs leading-4 text-slate-600">
+                      style={{ color: colors.textSecondary }}
+                      className="mt-2 font-jakarta text-xs leading-4">
                       {note.content}
                     </Text>
                   ) : null}
                   <View className="mt-3 flex-row items-center gap-1">
-                    <Text className="font-jakarta-semibold text-xs text-[#2563EB]">
+                    <Text style={{ color: colors.accent }} className="font-jakarta-semibold text-xs">
                       Open Note ›
                     </Text>
                   </View>
@@ -419,7 +453,7 @@ export function NotesTab() {
         </View>
       ) : (
         <SurfaceCard className="p-5">
-          <Text className="font-jakarta text-sm text-slate-500">
+          <Text style={{ color: colors.textSecondary }} className="font-jakarta text-sm">
             No private notes yet. Write one manually or upload a PDF/TXT above.
           </Text>
         </SurfaceCard>

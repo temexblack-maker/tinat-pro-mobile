@@ -1,38 +1,40 @@
-import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
+import { Redirect, Tabs, usePathname } from 'expo-router';
 import { BookOpen, CalendarDays, LayoutDashboard, Sparkles, Timer } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { BootFallbackView } from '@/components/BootFallbackView';
 import { CARD_SHADOW, FontFamily } from '@/constants/theme';
 import { useApp } from '@/providers/AppProvider';
+import { useAppTheme } from '@/providers/ThemeProvider';
 
 export default function StudentLayout() {
-  const router = useRouter();
   const pathname = usePathname();
+  const { colors, isDark } = useAppTheme();
   const {
+    loading,
+    profileLoading,
     session,
     profile,
     previewAsStudent,
-    setPreviewAsStudent,
     isOnline,
     syncStatus,
     pendingSyncCount,
+    forceUnblockLoading,
+    signOut,
   } = useApp();
 
-  const [showSyncedPill, setShowSyncedPill] = useState(false);
-  const prevSyncStatus = useRef(syncStatus);
+  const [dismissedError, setDismissedError] = useState(false);
 
-  useEffect(() => {
-    if (prevSyncStatus.current === 'syncing' && syncStatus === 'idle' && isOnline) {
-      setShowSyncedPill(true);
-      const timer = setTimeout(() => setShowSyncedPill(false), 2000);
-      prevSyncStatus.current = syncStatus;
-      return () => clearTimeout(timer);
-    }
-    prevSyncStatus.current = syncStatus;
-    return undefined;
-  }, [syncStatus, isOnline]);
+  if (loading || (session && profileLoading && !profile)) {
+    return (
+      <BootFallbackView
+        statusText={loading ? 'Checking session...' : 'Loading profile...'}
+        onContinueAnyway={forceUnblockLoading}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
 
   if (!session) {
     return <Redirect href="/(auth)/sign-in" />;
@@ -42,78 +44,57 @@ export default function StudentLayout() {
     return <Redirect href="/(admin)/overview" />;
   }
 
-  const needsOnboarding =
-    profile?.role === 'student' && (!profile.grade || !profile.stream);
   const onOnboardingRoute = pathname.endsWith('/onboarding');
-
-  if (needsOnboarding && !onOnboardingRoute) {
-    return <Redirect href="/(student)/onboarding" />;
-  }
+  const hideTabBar = onOnboardingRoute;
 
   return (
-    <SafeAreaView className="flex-1 bg-[#F4F6FB]" edges={['top']}>
-      {profile?.role === 'admin' && previewAsStudent ? (
-        <View className="flex-row items-center justify-between bg-[#0F1E36] px-4 py-2">
-          <Text className="font-jakarta-semibold text-xs text-[#D9A441]">
-            Previewing Student Interface
-          </Text>
-          <Pressable
-            onPress={async () => {
-              await setPreviewAsStudent(false);
-              router.replace('/(admin)/overview');
-            }}
-            className="rounded-lg bg-[#2563EB] px-3 py-1.5">
-            <Text className="font-jakarta-semibold text-xs text-white">Back to Admin</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top']}>
       {!isOnline ? (
-        <View className="bg-amber-100 px-4 py-1.5">
-          <Text className="text-center font-jakarta-medium text-xs text-amber-900">
+        <View
+          style={{
+            backgroundColor: isDark ? '#422006' : '#FEF3C7',
+          }}
+          className="px-4 py-1.5">
+          <Text
+            style={{ color: isDark ? '#FDE68A' : '#78350F' }}
+            className="text-center font-jakarta-medium text-xs">
             Offline mode
             {pendingSyncCount > 0
               ? ` · ${pendingSyncCount} queued for sync`
               : ' · Changes saved locally'}
           </Text>
         </View>
-      ) : syncStatus === 'syncing' ? (
-        <Animated.View
-          entering={FadeIn.duration(180)}
-          exiting={FadeOut.duration(220)}
-          className="items-center py-1">
-          <View className="rounded-full bg-blue-50 px-3 py-0.5 border border-blue-100">
-            <Text className="font-jakarta-medium text-[11px] text-[#2563EB]">
-              Syncing study data...
-            </Text>
-          </View>
-        </Animated.View>
-      ) : showSyncedPill ? (
-        <Animated.View
-          entering={FadeIn.duration(180)}
-          exiting={FadeOut.duration(300)}
-          className="items-center py-1">
-          <View className="rounded-full bg-emerald-50 px-3 py-0.5 border border-emerald-200">
-            <Text className="font-jakarta-semibold text-[11px] text-emerald-700">
-              Synced ✓
-            </Text>
-          </View>
-        </Animated.View>
+      ) : syncStatus === 'error' && !dismissedError ? (
+        <Pressable
+          onPress={() => setDismissedError(true)}
+          style={{
+            backgroundColor: isDark ? '#450A0A' : '#FEF2F2',
+            borderBottomColor: isDark ? '#7F1D1D' : '#FEE2E2',
+          }}
+          className="border-b px-4 py-1.5">
+          <Text
+            style={{ color: isDark ? '#FECACA' : '#B91C1C' }}
+            className="text-center font-jakarta-medium text-xs">
+            Sync paused — your changes are saved locally. Tap to dismiss.
+          </Text>
+        </Pressable>
       ) : null}
 
       <Tabs
+        backBehavior="history"
         screenOptions={{
           headerShown: false,
-          tabBarActiveTintColor: '#2563EB',
-          tabBarInactiveTintColor: '#64748B',
-          tabBarStyle: onOnboardingRoute
+          tabBarHideOnKeyboard: true,
+          tabBarActiveTintColor: colors.accent,
+          tabBarInactiveTintColor: colors.textSecondary,
+          tabBarStyle: hideTabBar
             ? { display: 'none' }
             : {
                 height: 66,
                 paddingBottom: 9,
                 paddingTop: 7,
-                backgroundColor: '#FFFFFF',
-                borderTopColor: '#E2E8F0',
+                backgroundColor: colors.tabBg,
+                borderTopColor: colors.tabBorder,
                 ...CARD_SHADOW,
               },
           tabBarLabelStyle: {
@@ -131,7 +112,7 @@ export default function StudentLayout() {
         <Tabs.Screen
           name="learn"
           options={{
-            title: 'Subjects',
+            title: 'Learn',
             tabBarIcon: ({ color, size }) => <BookOpen color={color} size={size} />,
           }}
         />
@@ -157,9 +138,7 @@ export default function StudentLayout() {
           }}
         />
         <Tabs.Screen name="account" options={{ href: null }} />
-        <Tabs.Screen name="billing" options={{ href: null }} />
         <Tabs.Screen name="notifications" options={{ href: null }} />
-        <Tabs.Screen name="room" options={{ href: null }} />
         <Tabs.Screen name="onboarding" options={{ href: null }} />
       </Tabs>
     </SafeAreaView>
