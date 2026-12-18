@@ -12,13 +12,12 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, TextInput, View } from 'react-native';
 import {
-  AnimatedSection,
   SpringPressable,
   SurfaceCard,
 } from '@/components/ui/AnimatedPrimitives';
 import { formatSubjectLabel, getSubjectMeta, SUBJECTS } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
-import { isProTier } from '@/lib/app-settings';
+import { isProfilePro } from '@/lib/app-settings';
 import { invokeEdgeFunction, uriToArrayBuffer } from '@/lib/edge-functions';
 import { generateUuid } from '@/lib/offline-db';
 import {
@@ -47,7 +46,7 @@ export function NotesTab() {
   const { colors, isDark } = useAppTheme();
   const { session, profile, appSettings, isOnline, dataVersion, notifyLocalChange } = useApp();
   const userId = session?.user?.id;
-  const proActive = isProTier(profile?.tier);
+  const proActive = isProfilePro(profile);
 
   const [notes, setNotes] = useState<StudyNote[]>([]);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -55,6 +54,7 @@ export function NotesTab() {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [subject, setSubject] = useState<string>('general');
+  const [pickerOpening, setPickerOpening] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMessage, setAiMessage] = useState('');
 
@@ -111,10 +111,20 @@ export function NotesTab() {
       return;
     }
 
-    const picked = await DocumentPicker.getDocumentAsync({
-      type: ['application/pdf', 'text/plain'],
-      copyToCacheDirectory: true,
-    });
+    setPickerOpening(true);
+    setAiMessage('');
+    let picked: DocumentPicker.DocumentPickerResult;
+    try {
+      picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/pdf', 'text/plain'],
+        copyToCacheDirectory: true,
+      });
+    } catch {
+      setAiMessage('Unable to open the file picker on this device.');
+      return;
+    } finally {
+      setPickerOpening(false);
+    }
     if (picked.canceled || !picked.assets[0]) return;
 
     const asset = picked.assets[0];
@@ -193,117 +203,128 @@ export function NotesTab() {
 
   return (
     <View className="gap-4">
-      {proActive ? (
-        <AnimatedSection index={0}>
-          <SurfaceCard
-            style={{
-              backgroundColor: isDark ? '#101F3B' : 'rgba(239, 246, 255, 0.7)',
-              borderColor: isDark ? '#1E3A8A' : '#DBEAFE',
-            }}
-            className="p-4">
-            <View className="flex-row items-center gap-2">
-              <View
-                style={{ backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }}
-                className="h-8 w-8 items-center justify-center rounded-lg">
-                <Sparkles size={17} color={colors.accent} />
-              </View>
-              <Text style={{ color: colors.text }} className="flex-1 font-jakarta-bold text-sm">
-                Turn notes &amp; PDFs into understanding
-              </Text>
-            </View>
-            <Text style={{ color: colors.textSecondary }} className="mt-1.5 font-jakarta text-xs leading-4">
-              Pick a subject below, then upload a private PDF or TXT file to extract summaries, formulas, and flashcards.
-            </Text>
-
-            <Text
-              style={{ color: colors.textSecondary }}
-              className="mt-3 font-jakarta-semibold text-[11px] uppercase tracking-wider">
-              1. Pick Note Subject
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              className="mt-1.5"
-              contentContainerStyle={{ paddingRight: 16 }}>
-              <View className="flex-row gap-1.5">
-                <SpringPressable
-                  onPress={() => setSubject('general')}
-                  style={{
-                    backgroundColor: subject === 'general' ? colors.accent : colors.card,
-                    borderColor: subject === 'general' ? colors.accent : colors.border,
-                  }}
-                  className="rounded-full border px-3 py-1.5">
-                  <Text
-                    style={{ color: subject === 'general' ? '#FFFFFF' : colors.text }}
-                    className="font-jakarta-semibold text-xs">
-                    General
-                  </Text>
-                </SpringPressable>
-                {SUBJECTS.map((s) => (
-                  <SpringPressable
-                    key={s.id}
-                    onPress={() => setSubject(s.id)}
-                    style={{
-                      backgroundColor: subject === s.id ? colors.accent : colors.card,
-                      borderColor: subject === s.id ? colors.accent : colors.border,
-                    }}
-                    className="rounded-full border px-3 py-1.5">
-                    <Text
-                      style={{ color: subject === s.id ? '#FFFFFF' : colors.text }}
-                      className="font-jakarta-semibold text-xs">
-                      {s.name}
-                    </Text>
-                  </SpringPressable>
-                ))}
-              </View>
-            </ScrollView>
-
-            <SpringPressable
-              onPress={() => void handleGenerateFromDocument()}
-              disabled={aiBusy}
-              style={{ backgroundColor: colors.accent }}
-              className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl disabled:opacity-60">
-              {aiBusy ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <>
-                  <FileUp size={16} color="#FFFFFF" />
-                  <Text className="font-jakarta-bold text-xs text-white">
-                    Upload PDF / TXT ({formatSubjectLabel(subject)}) → Generate Notes
-                  </Text>
-                </>
-              )}
-            </SpringPressable>
-            {aiMessage ? (
-              <Text style={{ color: colors.text }} className="mt-2 font-jakarta-medium text-xs">
-                {aiMessage}
-              </Text>
-            ) : null}
-          </SurfaceCard>
-        </AnimatedSection>
-      ) : (
-        <AnimatedSection index={0}>
+      <SurfaceCard
+        style={{
+          backgroundColor: isDark ? '#101F3B' : 'rgba(239, 246, 255, 0.85)',
+          borderColor: isDark ? '#1E3A8A' : '#DBEAFE',
+        }}
+        className="p-4">
+        <View className="flex-row items-center gap-2">
           <View
-            className="rounded-[18px] border border-amber-300 bg-[#0F1E36] p-4"
-            style={CARD_SHADOW}>
-            <View className="flex-row items-center gap-2">
-              <Lock size={16} color="#D9A441" />
-              <Text className="flex-1 font-jakarta-bold text-sm text-[#D9A441]">
-                PDF to AI Notes &amp; Flashcards (Pro)
-              </Text>
-            </View>
-            <Text className="mt-1 font-jakarta text-xs leading-4 text-slate-200">
-              Upgrade to Pro for {appSettings.proPriceEtb} ETB to unlock this feature.
-            </Text>
-            <SpringPressable
-              onPress={() => router.push('/billing')}
-              className="mt-3 min-h-[42px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#D9A441]">
-              <Crown size={15} color="#0F1E36" />
-              <Text className="font-jakarta-bold text-xs text-[#0F1E36]">Upgrade to Pro</Text>
-            </SpringPressable>
+            style={{ backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }}
+            className="h-8 w-8 items-center justify-center rounded-lg">
+            <Sparkles size={17} color={colors.accent} />
           </View>
-        </AnimatedSection>
-      )}
+          <Text style={{ color: colors.text }} className="flex-1 font-jakarta-bold text-sm">
+            Turn notes &amp; PDFs into understanding
+          </Text>
+          {!proActive ? (
+            <View className="flex-row items-center gap-1 rounded-full bg-[#0F1E36] px-2.5 py-1">
+              <Crown size={11} color="#D9A441" />
+              <Text className="font-jakarta-bold text-[10px] text-[#D9A441]">PRO</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={{ color: colors.textSecondary }} className="mt-1.5 font-jakarta text-xs leading-4">
+          Pick a subject below, then upload a private PDF or TXT file to extract summaries, formulas, and flashcards.
+        </Text>
+
+        <Text
+          style={{ color: colors.textSecondary }}
+          className="mt-3 font-jakarta-semibold text-[11px] uppercase tracking-wider">
+          1. Pick Note Subject
+        </Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          className="mt-1.5"
+          contentContainerStyle={{ paddingRight: 16 }}>
+          <View className="flex-row gap-1.5">
+            <SpringPressable
+              onPress={() => setSubject('general')}
+              style={{
+                backgroundColor: subject === 'general' ? colors.accent : colors.card,
+                borderColor: subject === 'general' ? colors.accent : colors.border,
+              }}
+              className="rounded-full border px-3 py-1.5">
+              <Text
+                style={{ color: subject === 'general' ? '#FFFFFF' : colors.text }}
+                className="font-jakarta-semibold text-xs">
+                General
+              </Text>
+            </SpringPressable>
+            {SUBJECTS.map((s) => (
+              <SpringPressable
+                key={s.id}
+                onPress={() => setSubject(s.id)}
+                style={{
+                  backgroundColor: subject === s.id ? colors.accent : colors.card,
+                  borderColor: subject === s.id ? colors.accent : colors.border,
+                }}
+                className="rounded-full border px-3 py-1.5">
+                <Text
+                  style={{ color: subject === s.id ? '#FFFFFF' : colors.text }}
+                  className="font-jakarta-semibold text-xs">
+                  {s.name}
+                </Text>
+              </SpringPressable>
+            ))}
+          </View>
+        </ScrollView>
+
+        <SpringPressable
+          onPress={() => {
+            if (!proActive) {
+              setAiMessage(
+                `Upgrade to Pro for ${appSettings.proPriceEtb} ETB to unlock PDF-to-AI Notes & Flashcards.`
+              );
+              return;
+            }
+            void handleGenerateFromDocument();
+          }}
+          disabled={aiBusy || pickerOpening}
+          style={{ backgroundColor: proActive ? colors.accent : '#0F1E36' }}
+          className="mt-3 min-h-[44px] flex-row items-center justify-center gap-2 rounded-xl px-3 disabled:opacity-70">
+          {pickerOpening || aiBusy ? (
+            <>
+              <ActivityIndicator size="small" color="#FFFFFF" />
+              <Text className="font-jakarta-bold text-xs text-white">
+                {pickerOpening ? 'Opening file picker...' : 'Processing document...'}
+              </Text>
+            </>
+          ) : (
+            <>
+              {proActive ? (
+                <FileUp size={16} color="#FFFFFF" />
+              ) : (
+                <Lock size={15} color="#D9A441" />
+              )}
+              <Text
+                style={{ color: proActive ? '#FFFFFF' : '#D9A441' }}
+                className="font-jakarta-bold text-xs">
+                Upload PDF / TXT ({formatSubjectLabel(subject)}) → Generate Notes
+              </Text>
+            </>
+          )}
+        </SpringPressable>
+
+        {!proActive ? (
+          <SpringPressable
+            onPress={() => router.push('/billing')}
+            className="mt-2.5 min-h-[40px] flex-row items-center justify-center gap-1.5 rounded-xl bg-[#D9A441]">
+            <Crown size={14} color="#0F1E36" />
+            <Text className="font-jakarta-bold text-xs text-[#0F1E36]">
+              Upgrade to Pro ({appSettings.proMonthlyPriceEtb} ETB)
+            </Text>
+          </SpringPressable>
+        ) : null}
+
+        {aiMessage ? (
+          <Text style={{ color: colors.text }} className="mt-2 font-jakarta-medium text-xs">
+            {aiMessage}
+          </Text>
+        ) : null}
+      </SurfaceCard>
 
       <View className="flex-row items-center justify-between">
         <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
@@ -396,7 +417,7 @@ export function NotesTab() {
           {notes.map((note, idx) => {
             const subjMeta = getSubjectMeta(note.subject);
             return (
-              <AnimatedSection key={note.id} index={Math.min(idx, 6)}>
+              <View key={note.id}>
                 <SpringPressable
                   onPress={() => openEdit(note)}
                   className="rounded-[18px] border p-4"
@@ -447,7 +468,7 @@ export function NotesTab() {
                     </Text>
                   </View>
                 </SpringPressable>
-              </AnimatedSection>
+              </View>
             );
           })}
         </View>

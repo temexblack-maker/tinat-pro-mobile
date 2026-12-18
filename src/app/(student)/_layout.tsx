@@ -2,7 +2,7 @@ import { Redirect, Tabs, usePathname } from 'expo-router';
 import { BookOpen, CalendarDays, LayoutDashboard, Sparkles, Timer } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BootFallbackView } from '@/components/BootFallbackView';
 import { CARD_SHADOW, FontFamily } from '@/constants/theme';
 import { useApp } from '@/providers/AppProvider';
@@ -10,6 +10,7 @@ import { useAppTheme } from '@/providers/ThemeProvider';
 
 export default function StudentLayout() {
   const pathname = usePathname();
+  const insets = useSafeAreaInsets();
   const { colors, isDark } = useAppTheme();
   const {
     loading,
@@ -46,6 +47,7 @@ export default function StudentLayout() {
 
   const onOnboardingRoute = pathname.endsWith('/onboarding');
   const hideTabBar = onOnboardingRoute;
+  const tabBottomPad = Math.max(insets.bottom, 8);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top']}>
@@ -90,8 +92,8 @@ export default function StudentLayout() {
           tabBarStyle: hideTabBar
             ? { display: 'none' }
             : {
-                height: 66,
-                paddingBottom: 9,
+                height: 58 + tabBottomPad,
+                paddingBottom: tabBottomPad,
                 paddingTop: 7,
                 backgroundColor: colors.tabBg,
                 borderTopColor: colors.tabBorder,

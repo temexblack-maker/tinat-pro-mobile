@@ -29,7 +29,6 @@ import {
   View,
 } from 'react-native';
 import Animated, {
-  FadeInDown,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
@@ -38,7 +37,8 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SpringPressable } from '@/components/ui/AnimatedPrimitives';
-import { formatGradeLabel, SUBJECTS } from '@/constants/curriculum';
+import { ProUnlockModal } from '@/components/ui/ProUnlockModal';
+import { formatGradeLabel, normalizeGradeValue, SUBJECTS } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
 import { isProfilePro } from '@/lib/app-settings';
 import { invokeEdgeFunction, uriToArrayBuffer } from '@/lib/edge-functions';
@@ -231,7 +231,12 @@ export default function TutorScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { isDark, colors } = useAppTheme();
-  const params = useLocalSearchParams<{ preset?: string; presetPrompt?: string }>();
+  const params = useLocalSearchParams<{
+    preset?: string;
+    presetPrompt?: string;
+    autoSend?: string;
+    subject?: string;
+  }>();
   const {
     session,
     profile,
@@ -243,7 +248,10 @@ export default function TutorScreen() {
   } = useApp();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const baseHeightRef = useRef<number>(0);
+  const handledAutoPromptRef = useRef<string>('');
   const proActive = isProfilePro(profile);
+  const normalizedGrade = normalizeGradeValue(profile?.grade) ?? '12';
+  const freeDailyLimit = Math.max(5, appSettings.freeAiTutorDailyLimit || 5);
 
   const [prompt, setPrompt] = useState('');
   const [subject, setSubject] = useState<string>('all');
@@ -251,6 +259,7 @@ export default function TutorScreen() {
   const [analyzingPhoto, setAnalyzingPhoto] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [limitReached, setLimitReached] = useState(false);
+  const [unlockModalReason, setUnlockModalReason] = useState<string | null>(null);
   const [dailyUsed, setDailyUsed] = useState(0);
   const [lastPrompt, setLastPrompt] = useState<string | null>(null);
   const [lastPhoto, setLastPhoto] = useState<{
@@ -291,14 +300,25 @@ export default function TutorScreen() {
   }));
 
   useEffect(() => {
+    if (params.subject && SUBJECTS.some((s) => s.id === params.subject)) {
+      setSubject(params.subject);
+    }
     if (params.preset === 'reset') {
       setPrompt(
         'I am feeling overwhelmed with studying right now. Help me calm down and pick one tiny 5-minute step.'
       );
     } else if (params.presetPrompt) {
-      setPrompt(params.presetPrompt);
+      if (params.autoSend === '1') {
+        const signature = `${params.subject ?? ''}:${params.presetPrompt}`;
+        if (handledAutoPromptRef.current !== signature) {
+          handledAutoPromptRef.current = signature;
+          void sendMessage(params.presetPrompt, false, null, params.subject);
+        }
+      } else {
+        setPrompt(params.presetPrompt);
+      }
     }
-  }, [params.preset, params.presetPrompt]);
+  }, [params.autoSend, params.preset, params.presetPrompt, params.subject]);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -332,10 +352,10 @@ export default function TutorScreen() {
   async function handleSnapPhoto() {
     if (busy) return;
     if (!proActive) {
+      const reason = `Snap & Solve Camera is a Tinat Pro feature (120 ETB/month or 690 ETB/year). Upgrade via Telebirr/CBE or invite friends to unlock free!`;
       setLimitReached(true);
-      setErrorMsg(
-        `Snap & Solve Camera is a Pro feature (${appSettings.proMonthlyPriceEtb} ETB/mo). Invite friends for Free Pro or upgrade!`
-      );
+      setErrorMsg(reason);
+      setUnlockModalReason(reason);
       return;
     }
     Alert.alert('Snap & Solve', 'Choose a textbook or exam question photo source', [
@@ -396,7 +416,9 @@ export default function TutorScreen() {
   async function sendMessage(
     textOverride?: string,
     isRetry = false,
-    photoOverride?: { uri: string; base64: string; mimeType: string } | null
+    photoOverride?: { uri: string; base64: string; mimeType: string } | null,
+    subjectOverride?: string,
+    languageOverride?: 'en' | 'am'
   ) {
     const rawText = (textOverride ?? prompt).trim().slice(0, 3500);
     const activePhoto = photoOverride ?? (textOverride ? null : attachedPhoto);
@@ -416,16 +438,16 @@ export default function TutorScreen() {
     const quota = await canUseDailyFeature(
       session?.user?.id,
       'ai_tutor',
-      appSettings.freeAiTutorDailyLimit,
+      freeDailyLimit,
       proActive
     );
     if (!quota.allowed) {
+      const reason = `You used all ${freeDailyLimit} free AI Tutor messages today. Unlock Tinat Pro (120 ETB/month or 690 ETB/year) or invite friends for Free Pro!`;
       setLimitReached(true);
       setLastPrompt(null);
       setLastPhoto(null);
-      setErrorMsg(
-        `You reached today's Free limit (${appSettings.freeAiTutorDailyLimit} AI Tutor messages/day). Invite friends to earn Free Pro or upgrade with Telebirr!`
-      );
+      setErrorMsg(reason);
+      setUnlockModalReason(reason);
       return;
     }
 
@@ -455,9 +477,9 @@ export default function TutorScreen() {
           {
             mode: 'chat',
             prompt: trimmed,
-            subject,
-            grade: profile?.grade ?? '12',
-            language: aiLanguage,
+            subject: subjectOverride ?? subject,
+            grade: normalizedGrade,
+            language: languageOverride ?? aiLanguage,
             imageBase64: activePhoto?.base64,
             imageMimeType: activePhoto?.mimeType,
             history: nextHistory
@@ -574,7 +596,7 @@ export default function TutorScreen() {
           title: `AI Summary · ${asset.name}`,
           content: summaryText,
           subject: subject === 'all' ? null : subject,
-          grade: profile?.grade ?? null,
+          grade: normalizedGrade,
         });
 
         for (const card of res.cards ?? []) {
@@ -613,7 +635,7 @@ export default function TutorScreen() {
       title: `AI Tutor · ${subject === 'all' ? 'Study Note' : subject}`,
       content: turn.text,
       subject: subject === 'all' ? null : subject,
-      grade: profile?.grade ?? null,
+      grade: normalizedGrade,
     });
     setMessages((prev) => prev.map((m) => (m.id === turn.id ? { ...m, saved: true } : m)));
     await notifyLocalChange();
@@ -675,10 +697,10 @@ export default function TutorScreen() {
                   Tinat AI Companion
                 </Text>
                 <Text style={{ color: colors.textSecondary }} className="font-jakarta text-[11px]">
-                  {profile?.grade ? formatGradeLabel(profile.grade) : 'Grades 9–12'} ·{' '}
+                  {formatGradeLabel(normalizedGrade)} ·{' '}
                   {proActive
                     ? 'Unlimited Pro'
-                    : `${Math.max(0, appSettings.freeAiTutorDailyLimit - dailyUsed)}/${appSettings.freeAiTutorDailyLimit} free left today`}
+                    : `${Math.max(0, freeDailyLimit - dailyUsed)}/${freeDailyLimit} free AI left today`}
                 </Text>
               </View>
             </View>
@@ -761,9 +783,8 @@ export default function TutorScreen() {
           onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
           contentContainerStyle={{ gap: 12, paddingBottom: 16 }}>
           {messages.map((m) => (
-            <Animated.View
+            <View
               key={m.id}
-              entering={FadeInDown.duration(180)}
               className={`max-w-[88%] rounded-[18px] p-3.5 ${
                 m.role === 'user' ? 'self-end bg-[#2563EB]' : 'self-start border'
               }`}
@@ -807,7 +828,7 @@ export default function TutorScreen() {
                   </SpringPressable>
                 </View>
               ) : null}
-            </Animated.View>
+            </View>
           ))}
 
           {isEmptyChat ? (
@@ -923,25 +944,73 @@ export default function TutorScreen() {
             borderTopColor: colors.border,
           }}
           className="gap-2 border-t px-4 pt-2.5">
-          <SpringPressable
-            onPress={() =>
-              void sendMessage(
-                'I am feeling overwhelmed with studying right now. Please help me calm down, reset, and pick one tiny 5-minute step.'
-              )
-            }
-            disabled={busy}
-            style={{
-              backgroundColor: isDark ? '#134E4A' : '#F0FDFA',
-              borderColor: isDark ? '#115E59' : '#99F6E4',
-            }}
-            className="self-start flex-row items-center gap-1.5 rounded-full border px-3 py-1.5">
-            <HeartHandshake size={13} color={isDark ? '#5EEAD4' : '#0F766E'} />
-            <Text
-              style={{ color: isDark ? '#CCFBF1' : '#134E4A' }}
-              className="font-jakarta-semibold text-xs">
-              Feeling overwhelmed — help me reset
-            </Text>
-          </SpringPressable>
+          {/* 4 Bilingual Quick-Action Chips */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6, paddingRight: 16 }}>
+            <SpringPressable
+              onPress={() => {
+                void setAiLanguage('am');
+                const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.text;
+                const amPrompt = lastUser
+                  ? `እባክህ ይህንን በቀላል አማርኛ ደረጃ በደረጃ አስረዳኝ፦ ${lastUser.slice(0, 350)}`
+                  : 'እባክህ ይህንን ርዕስ በቀላል አማርኛ ደረጃ በደረጃ አስረዳኝ።';
+                void sendMessage(amPrompt, false, null, undefined, 'am');
+              }}
+              disabled={busy}
+              style={{
+                backgroundColor: colors.accentSoft,
+                borderColor: isDark ? '#1E3A8A' : '#BFDBFE',
+              }}
+              className="rounded-full border px-3 py-1.5">
+              <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs">
+                በአማርኛ አስረዳኝ
+              </Text>
+            </SpringPressable>
+
+            {(
+              [
+                ['Give a Hint', 'Give me a short hint without revealing the final answer yet.'],
+                ['Formula Steps', 'Show only the key formula and step-by-step calculation needed.'],
+                ['Similar Question', 'Give me one similar practice question with 4 options (A-D) to test myself.'],
+              ] as const
+            ).map(([label, chipPrompt]) => (
+              <SpringPressable
+                key={label}
+                onPress={() => void sendMessage(chipPrompt)}
+                disabled={busy}
+                style={{
+                  backgroundColor: colors.inputBg,
+                  borderColor: colors.border,
+                }}
+                className="rounded-full border px-3 py-1.5">
+                <Text style={{ color: colors.text }} className="font-jakarta-semibold text-xs">
+                  {label}
+                </Text>
+              </SpringPressable>
+            ))}
+
+            <SpringPressable
+              onPress={() =>
+                void sendMessage(
+                  'I am feeling overwhelmed with studying right now. Please help me calm down, reset, and pick one tiny 5-minute step.'
+                )
+              }
+              disabled={busy}
+              style={{
+                backgroundColor: isDark ? '#134E4A' : '#F0FDFA',
+                borderColor: isDark ? '#115E59' : '#99F6E4',
+              }}
+              className="flex-row items-center gap-1 rounded-full border px-3 py-1.5">
+              <HeartHandshake size={12} color={isDark ? '#5EEAD4' : '#0F766E'} />
+              <Text
+                style={{ color: isDark ? '#CCFBF1' : '#134E4A' }}
+                className="font-jakarta-semibold text-xs">
+                Reset
+              </Text>
+            </SpringPressable>
+          </ScrollView>
 
           {attachedPhoto ? (
             <View
@@ -1017,6 +1086,11 @@ export default function TutorScreen() {
           </View>
         </View>
       </KeyboardAvoidingView>
+      <ProUnlockModal
+        visible={Boolean(unlockModalReason)}
+        onClose={() => setUnlockModalReason(null)}
+        reason={unlockModalReason ?? undefined}
+      />
     </View>
   );
 }

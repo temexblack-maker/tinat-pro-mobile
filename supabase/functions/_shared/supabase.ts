@@ -55,10 +55,16 @@ export async function requireAuth(req: Request) {
   return { user, adminClient };
 }
 
-const PREFERRED_GEMINI_MODELS = [
+const STANDARD_GEMINI_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.0-flash-lite',
   'gemini-2.0-flash',
+];
+
+const FAST_GEMINI_MODELS = [
+  'gemini-2.0-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-2.5-flash',
 ];
 
 async function discoverFlashModels(geminiKey: string): Promise<string[]> {
@@ -86,22 +92,38 @@ async function discoverFlashModels(geminiKey: string): Promise<string[]> {
 
 export async function callGeminiWithFallback(
   geminiKey: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  options?: { fastMode?: boolean }
 ): Promise<{ model: string; data: Record<string, unknown> }> {
   const failures: string[] = [];
   const tried = new Set<string>();
+  const fastMode = Boolean(options?.fastMode);
+  const preferredModels = fastMode ? FAST_GEMINI_MODELS : STANDARD_GEMINI_MODELS;
 
   async function tryModels(models: string[]) {
     for (const model of models) {
       if (tried.has(model)) continue;
       tried.add(model);
 
+      let requestPayload = payload;
+      if (fastMode && model.startsWith('gemini-2.5')) {
+        const baseGen =
+          (payload.generationConfig as Record<string, unknown> | undefined) ?? {};
+        requestPayload = {
+          ...payload,
+          generationConfig: {
+            ...baseGen,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        };
+      }
+
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(requestPayload),
         }
       );
 
@@ -136,7 +158,7 @@ export async function callGeminiWithFallback(
     return null;
   }
 
-  const firstPass = await tryModels(PREFERRED_GEMINI_MODELS);
+  const firstPass = await tryModels(preferredModels);
   if (firstPass) return firstPass;
 
   const discovered = await discoverFlashModels(geminiKey);

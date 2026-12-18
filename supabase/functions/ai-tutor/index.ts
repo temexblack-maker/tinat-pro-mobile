@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
         contents: [{ role: 'user', parts: [{ text: quizPrompt }] }],
         generationConfig: {
           temperature: 0.35,
-          maxOutputTokens: 4000,
+          maxOutputTokens: 3200,
           responseMimeType: 'application/json',
         },
       });
@@ -140,13 +140,13 @@ Deno.serve(async (req) => {
     }
 
     const systemInstruction = [
-      'You are Tinat (ጥናት), a patient Ethiopian secondary school study coach.',
-      `Student context: Grade ${gradeLabel}, Subject: ${subjectLabel}.`,
+      'You are Tinat (ጥናት), a concise Ethiopian Grade 9–12 & EUEE study tutor.',
+      `Context: Grade ${gradeLabel}, ${subjectLabel}.`,
       lang === 'am'
-        ? 'Respond in clear, natural Amharic (keep mathematical formulas, chemical equations, and scientific notation readable).'
-        : 'Respond in clear, concise English suitable for Ethiopian Grade 9-12 students.',
-      'Explain concepts step by step, encourage active recall, and never fabricate citations.',
-      'NEVER output LaTeX syntax or dollar signs ($, \\frac, \\lim, \\cdot). Write all math, physics, and chemistry expressions in clean, human-readable Unicode text (e.g., lim (x → 2) of (x² − 4) / (x − 2) = 4).',
+        ? 'Reply in clear natural Amharic (keep math/science symbols readable).'
+        : 'Reply in clear concise English.',
+      'Explain step-by-step and keep answers focused for mobile reading.',
+      'NEVER output LaTeX or $ signs ($, \\frac, \\lim, \\cdot). Use clean Unicode text (e.g. (x² − 4) / (x − 2)).',
     ].join(' ');
 
     const userParts: Record<string, unknown>[] = [{ text: prompt }];
@@ -159,19 +159,27 @@ Deno.serve(async (req) => {
       });
     }
 
+    const trimmedHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
     const contents = [
-      ...(body.history ?? []).slice(-6).map((turn) => ({
+      ...trimmedHistory.map((turn) => ({
         role: turn.role,
-        parts: [{ text: (turn.text ?? '').trim().slice(0, 1200) }],
+        parts: [{ text: (turn.text ?? '').trim().slice(0, 900) }],
       })),
       { role: 'user', parts: userParts },
     ];
 
-    const { model, data } = await callGeminiWithFallback(geminiKey, {
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig: { temperature: 0.4, maxOutputTokens: 600 },
-    });
+    const { model, data } = await callGeminiWithFallback(
+      geminiKey,
+      {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: rawImage ? 800 : 550,
+        },
+      },
+      { fastMode: !rawImage }
+    );
 
     const candidates = (data?.candidates ?? []) as {
       content?: { parts?: { text?: string }[] };

@@ -1,8 +1,8 @@
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { Flag, Mic, MicOff, PhoneOff, Video, VideoOff } from 'lucide-react-native';
+import { Flag, Mic, MicOff, PhoneOff, SwitchCamera, Video, VideoOff } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, ScrollView, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BootFallbackView } from '@/components/BootFallbackView';
 import { SpringPressable, SurfaceCard } from '@/components/ui/AnimatedPrimitives';
 import {
@@ -25,7 +25,9 @@ function StudyRoomStage({
   title: string;
   onLeave: () => void;
 }) {
-  const { session } = useApp();
+  const insets = useSafeAreaInsets();
+  const { session, profile } = useApp();
+  const localDisplayName = profile?.full_name?.trim() || profile?.nickname?.trim() || 'Student';
   const {
     isTrackReference,
     useLocalParticipant,
@@ -41,28 +43,132 @@ function StudyRoomStage({
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
   const cameraTracks = useTracks([Track.Source.Camera], { onlySubscribed: false });
 
+  const isMountedRef = useRef(true);
+  const togglingVideoRef = useRef(false);
+  const flippingCameraRef = useRef(false);
+  const cameraAlertOpenRef = useRef(false);
   const [togglingAudio, setTogglingAudio] = useState(false);
   const [togglingVideo, setTogglingVideo] = useState(false);
+  const [flippingCamera, setFlippingCamera] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      try {
+        void localParticipant?.setCameraEnabled(false);
+        void localParticipant?.setMicrophoneEnabled(false);
+      } catch {
+        // Ignore teardown errors when leaving room
+      }
+    };
+  }, [localParticipant]);
 
   async function toggleMic() {
-    if (togglingAudio) return;
+    if (togglingAudio || !isMountedRef.current) return;
     setTogglingAudio(true);
     try {
       await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
     } finally {
-      setTogglingAudio(false);
+      if (isMountedRef.current) {
+        setTogglingAudio(false);
+      }
     }
   }
 
   async function toggleCamera() {
-    if (togglingVideo) return;
+    if (togglingVideoRef.current || !isMountedRef.current) return;
+    togglingVideoRef.current = true;
     setTogglingVideo(true);
     try {
       await localParticipant.setCameraEnabled(!isCameraEnabled);
     } catch {
-      Alert.alert('Camera unavailable', 'Grant camera permission to share video.');
+      if (isMountedRef.current && !cameraAlertOpenRef.current) {
+        cameraAlertOpenRef.current = true;
+        Alert.alert(
+          'Camera unavailable',
+          'Grant camera permission to share video.',
+          [
+            {
+              text: 'OK',
+              onPress: () => {
+                cameraAlertOpenRef.current = false;
+              },
+            },
+          ],
+          {
+            cancelable: true,
+            onDismiss: () => {
+              cameraAlertOpenRef.current = false;
+            },
+          }
+        );
+      }
     } finally {
-      setTogglingVideo(false);
+      togglingVideoRef.current = false;
+      if (isMountedRef.current) {
+        setTogglingVideo(false);
+      }
+    }
+  }
+
+  async function flipCamera() {
+    if (flippingCameraRef.current || !isMountedRef.current) return;
+    const nextFacing: 'user' | 'environment' =
+      cameraFacing === 'user' ? 'environment' : 'user';
+    flippingCameraRef.current = true;
+    setFlippingCamera(true);
+    try {
+      if (!isCameraEnabled) {
+        await localParticipant.setCameraEnabled(true, { facingMode: nextFacing });
+        if (isMountedRef.current) setCameraFacing(nextFacing);
+        return;
+      }
+      const camPub = localParticipant.getTrackPublication(Track.Source.Camera);
+      const localVideoTrack = camPub?.videoTrack;
+      if (localVideoTrack && typeof localVideoTrack.restartTrack === 'function') {
+        await localVideoTrack.restartTrack({ facingMode: nextFacing });
+      } else {
+        const mediaTrack = localVideoTrack?.mediaStreamTrack as
+          | { _switchCamera?: () => void }
+          | undefined;
+        if (typeof mediaTrack?._switchCamera === 'function') {
+          mediaTrack._switchCamera();
+        } else {
+          await localParticipant.setCameraEnabled(true, { facingMode: nextFacing });
+        }
+      }
+      if (isMountedRef.current) {
+        setCameraFacing(nextFacing);
+      }
+    } catch {
+      if (isMountedRef.current && !cameraAlertOpenRef.current) {
+        cameraAlertOpenRef.current = true;
+        Alert.alert(
+          'Camera unavailable',
+          'Grant camera permission to switch between front and back cameras.',
+          [
+            {
+              text: 'OK',
+              onPress: () => {
+                cameraAlertOpenRef.current = false;
+              },
+            },
+          ],
+          {
+            cancelable: true,
+            onDismiss: () => {
+              cameraAlertOpenRef.current = false;
+            },
+          }
+        );
+      }
+    } finally {
+      flippingCameraRef.current = false;
+      if (isMountedRef.current) {
+        setFlippingCamera(false);
+      }
     }
   }
 
@@ -112,6 +218,10 @@ function StudyRoomStage({
                 !t.publication.isMuted
             );
 
+            const resolvedName = participant.isLocal
+              ? localDisplayName
+              : participant.name?.trim() || 'Student';
+
             return (
               <View
                 key={participant.identity}
@@ -123,13 +233,13 @@ function StudyRoomStage({
                     trackRef={camTrack}
                     style={{ flex: 1, width: '100%', height: '100%' }}
                     objectFit="cover"
-                    mirror={participant.isLocal}
+                    mirror={participant.isLocal && cameraFacing === 'user'}
                   />
                 ) : (
                   <View className="flex-1 items-center justify-center p-3">
                     <View className="h-16 w-16 items-center justify-center rounded-full bg-[#2563EB]">
                       <Text className="font-jakarta-bold text-xl text-white">
-                        {(participant.name || 'S').slice(0, 1).toUpperCase()}
+                        {resolvedName.slice(0, 1).toUpperCase()}
                       </Text>
                     </View>
                     <Text className="mt-2 font-jakarta text-xs text-slate-300">Audio-only</Text>
@@ -140,7 +250,7 @@ function StudyRoomStage({
                   <Text
                     numberOfLines={1}
                     className="flex-1 font-jakarta-semibold text-xs text-white">
-                    {participant.name || 'Student'}
+                    {resolvedName}
                     {participant.isLocal ? ' (You)' : ''}
                   </Text>
                   {participant.isMicrophoneEnabled ? (
@@ -155,7 +265,9 @@ function StudyRoomStage({
         </View>
       </ScrollView>
 
-      <View className="flex-row items-center justify-around border-t border-[#1B3154] bg-[#0B1628] px-4 py-4">
+      <View
+        style={{ paddingBottom: Math.max(insets.bottom, 16), paddingTop: 14 }}
+        className="flex-row items-center justify-around border-t border-[#1B3154] bg-[#0B1628] px-4">
         <SpringPressable
           onPress={() => void toggleMic()}
           className={`h-14 w-14 items-center justify-center rounded-full ${
@@ -169,7 +281,9 @@ function StudyRoomStage({
         </SpringPressable>
 
         <SpringPressable
+          accessibilityLabel="Toggle Camera"
           onPress={() => void toggleCamera()}
+          disabled={togglingVideo}
           className={`h-14 w-14 items-center justify-center rounded-full ${
             isCameraEnabled ? 'bg-[#2563EB]' : 'bg-[#1B3154]'
           }`}>
@@ -178,6 +292,18 @@ function StudyRoomStage({
           ) : (
             <VideoOff size={22} color="#CBD5E1" />
           )}
+        </SpringPressable>
+
+        <SpringPressable
+          accessibilityLabel={
+            cameraFacing === 'user' ? 'Switch to Back Camera' : 'Switch to Front Camera'
+          }
+          onPress={() => void flipCamera()}
+          disabled={flippingCamera}
+          className={`h-14 w-14 items-center justify-center rounded-full ${
+            cameraFacing === 'environment' ? 'bg-[#D9A441]' : 'bg-[#1B3154]'
+          }`}>
+          <SwitchCamera size={22} color={cameraFacing === 'environment' ? '#0F1E36' : '#FFFFFF'} />
         </SpringPressable>
 
         <SpringPressable
@@ -236,7 +362,7 @@ export default function LiveStudyRoomScreen() {
 
   if (!livekit) {
     return (
-      <SafeAreaView className="flex-1 bg-[#F4F6FB]" edges={['top']}>
+      <SafeAreaView className="flex-1 bg-[#F4F6FB]" edges={['top', 'bottom']}>
         <View className="flex-1 items-center justify-center px-6">
           <SurfaceCard className="w-full max-w-sm items-center p-6">
             <View className="h-12 w-12 items-center justify-center rounded-2xl bg-blue-50">
@@ -261,7 +387,7 @@ export default function LiveStudyRoomScreen() {
 
   if (!params.token || !params.wsUrl) {
     return (
-      <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top']}>
+      <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top', 'bottom']}>
         <View className="flex-1 items-center justify-center px-6">
           <Text className="font-jakarta-bold text-base text-white">Room session missing</Text>
           <SpringPressable
@@ -276,7 +402,7 @@ export default function LiveStudyRoomScreen() {
 
   if (connectionError) {
     return (
-      <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top']}>
+      <SafeAreaView className="flex-1 bg-[#0F1E36]" edges={['top', 'bottom']}>
         <View className="flex-1 items-center justify-center px-6">
           <SurfaceCard className="w-full max-w-sm items-center p-6">
             <Text className="text-center font-jakarta-bold text-base text-[#0F1E36]">

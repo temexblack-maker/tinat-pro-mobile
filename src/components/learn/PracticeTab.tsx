@@ -2,13 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import {
   BookOpenCheck,
-  Calendar,
   CheckCircle2,
   Crown,
   Download,
   GraduationCap,
   HelpCircle,
-  Layers,
   Lock,
   MessageSquarePlus,
   Pause,
@@ -21,19 +19,21 @@ import {
   Trophy,
   XCircle,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, Share, Text, TextInput, View } from 'react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { ChampionshipView } from '@/components/learn/ChampionshipView';
 import {
   AnimatedProgressBar,
   SpringPressable,
   SurfaceCard,
 } from '@/components/ui/AnimatedPrimitives';
+import { ProUnlockModal } from '@/components/ui/ProUnlockModal';
 import {
   formatGradeLabel,
   formatSubjectLabel,
   getSubjectMeta,
+  normalizeGradeValue,
+  normalizeStreamValue,
   SUBJECTS,
 } from '@/constants/curriculum';
 import { isProfilePro } from '@/lib/app-settings';
@@ -73,6 +73,7 @@ const CHAPTER_OPTIONS = [
   'Chapter 10',
 ] as const;
 const EUEE_YEARS = [2014, 2015, 2016, 2017, 2018] as const;
+const FREE_EUEE_SAMPLE_YEAR = 2014;
 const DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 const QUESTION_COUNTS = [5, 10, 15, 20] as const;
 const SECONDS_PER_EUEE_QUESTION = 90; // 1.5 minutes per question
@@ -171,13 +172,15 @@ export function PracticeTab({
   }, [initialSubTab]);
 
   // AI Quiz Generator state (Grades 9-12)
-  const [quizGrade, setQuizGrade] = useState<string>(
-    grade !== 'all' && grade !== 'exam_prep'
-      ? grade
-      : profile?.grade && profile.grade !== 'exam_prep'
-        ? profile.grade
-        : '12'
-  );
+  const resolvedInitialQuizGrade = (() => {
+    const fromProp = normalizeGradeValue(grade);
+    if (fromProp && fromProp !== 'exam_prep') return fromProp;
+    const fromProfile = normalizeGradeValue(profile?.grade);
+    if (fromProfile && fromProfile !== 'exam_prep') return fromProfile;
+    return '12';
+  })();
+  const userPickedQuizGradeRef = useRef(false);
+  const [quizGrade, setQuizGrade] = useState<string>(resolvedInitialQuizGrade);
   const [quizSubject, setQuizSubject] = useState<string>(
     subject !== 'all' ? subject : 'mathematics'
   );
@@ -191,19 +194,49 @@ export function PracticeTab({
   const [generating, setGenerating] = useState<boolean>(false);
   const [genError, setGenError] = useState<string>('');
 
-  // EUEE 2-step selector state
+  // EUEE 2-step selector state (Subject + Year only)
+  const studentStream = normalizeStreamValue(profile?.stream, '12');
+  const eueeSubjects = useMemo(() => {
+    const order =
+      studentStream === 'social'
+        ? [
+            'aptitude',
+            'english',
+            'mathematics',
+            'history',
+            'geography',
+            'economics',
+            'physics',
+            'chemistry',
+            'biology',
+          ]
+        : [
+            'aptitude',
+            'mathematics',
+            'physics',
+            'chemistry',
+            'biology',
+            'english',
+            'history',
+            'geography',
+            'economics',
+          ];
+    return order
+      .map((id) => SUBJECTS.find((s) => s.id === id))
+      .filter((s): s is (typeof SUBJECTS)[number] => Boolean(s));
+  }, [studentStream]);
+
   const [eueeSubject, setEueeSubject] = useState<string>(
-    subject !== 'all' ? subject : 'mathematics'
+    subject !== 'all' ? subject : eueeSubjects[0]?.id ?? 'aptitude'
   );
-  const [eueeFilterMode, setEueeFilterMode] = useState<'year' | 'chapter'>('year');
-  const [eueeChapter, setEueeChapter] = useState<string>('All-in-One');
-  const [eueeYear, setEueeYear] = useState<number>(2016);
+  const [eueeYearFilter, setEueeYearFilter] = useState<number | 'all'>(FREE_EUEE_SAMPLE_YEAR);
   const [availableYears, setAvailableYears] = useState<number[]>([...EUEE_YEARS]);
   const [totalEueeFound, setTotalEueeFound] = useState(0);
   const [fullEueeList, setFullEueeList] = useState<QuestionItem[]>([]);
   const [savedOfflinePacks, setSavedOfflinePacks] = useState<Record<string, QuestionItem[]>>({});
   const [savingPack, setSavingPack] = useState(false);
   const [eueeLoading, setEueeLoading] = useState<boolean>(false);
+  const [unlockReason, setUnlockReason] = useState<string | null>(null);
 
   // EUEE Real Exam Countdown Timer state
   const [examStarted, setExamStarted] = useState(false);
@@ -224,13 +257,26 @@ export function PracticeTab({
   }, [userId]);
 
   useEffect(() => {
+    if (userPickedQuizGradeRef.current) return;
+    const fromProp = normalizeGradeValue(grade);
+    const fromProfile = normalizeGradeValue(profile?.grade);
+    const next =
+      fromProp && fromProp !== 'exam_prep'
+        ? fromProp
+        : fromProfile && fromProfile !== 'exam_prep'
+          ? fromProfile
+          : '12';
+    setQuizGrade(next);
+  }, [grade, profile?.grade]);
+
+  useEffect(() => {
     if (subject !== 'all') {
       setQuizSubject(subject);
       setEueeSubject(subject);
     }
   }, [subject]);
 
-  const eueePackKey = `${eueeSubject}:${eueeFilterMode}:${eueeFilterMode === 'year' ? eueeYear : eueeChapter}`;
+  const eueePackKey = `${eueeSubject}:year:${eueeYearFilter}`;
 
   const loadEueeQuestions = useCallback(async () => {
     if (!isEueeMode) return;
@@ -316,17 +362,16 @@ export function PracticeTab({
       setAvailableYears(Array.from(discoveredYears).sort((a, b) => a - b));
 
       const filtered = allSubjectEuee.filter((q) => {
-        if (eueeFilterMode === 'year') {
-          return q.exam_year === eueeYear;
-        }
-        if (eueeChapter === 'All-in-One') return true;
-        const ch = (q.chapter ?? q.topic ?? '').toLowerCase();
-        return ch.includes(eueeChapter.toLowerCase());
+        if (eueeYearFilter === 'all') return true;
+        return q.exam_year === eueeYearFilter;
       });
 
       setTotalEueeFound(filtered.length);
       setFullEueeList(filtered);
-      const visibleList = proActive ? filtered : filtered.slice(0, FREE_EUEE_SAMPLE_LIMIT);
+      const visibleList =
+        proActive || eueeYearFilter === FREE_EUEE_SAMPLE_YEAR
+          ? filtered
+          : filtered.slice(0, FREE_EUEE_SAMPLE_LIMIT);
 
       setQuestions(visibleList);
       const safeStart =
@@ -344,11 +389,9 @@ export function PracticeTab({
       setEueeLoading(false);
     }
   }, [
-    eueeChapter,
-    eueeFilterMode,
     eueePackKey,
     eueeSubject,
-    eueeYear,
+    eueeYearFilter,
     isEueeMode,
     isOnline,
     proActive,
@@ -415,11 +458,9 @@ export function PracticeTab({
     const activeCount = eueeFallback ? 5 : questionCount;
     const activeTopic = (
       eueeFallback
-        ? eueeFilterMode === 'year'
-          ? `Ethiopian EUEE ${eueeYear} E.C. style exam questions`
-          : eueeChapter === 'All-in-One'
-            ? 'Mixed Grade 12 EUEE National Exam topics'
-            : eueeChapter
+        ? eueeYearFilter === 'all'
+          ? 'Mixed Grade 12 EUEE National Exam topics'
+          : `Ethiopian EUEE ${eueeYearFilter} E.C. style exam questions`
         : customTopic.trim() || chapterChoice
     ).slice(0, 120);
 
@@ -589,20 +630,34 @@ export function PracticeTab({
     const refLine = refCode ? `\nUse my code *${refCode}* to join free!` : '';
     const msg =
       `🎯 I just scored ${score.correct}/${score.total} (${pct}%) on ${
-        isEueeMode ? `${eueeYear} E.C. EUEE ${subjName}` : `${subjName} AI Quiz`
+        isEueeMode
+          ? `${eueeYearFilter === 'all' ? 'All-Years Mix' : `${eueeYearFilter} E.C.`} EUEE ${subjName}`
+          : `${subjName} AI Quiz`
       } in Tinat Pro! 📚🔥${refLine}`;
     await Share.share({ message: msg, title: 'My Tinat Pro Score' }).catch(() => {});
   }
 
-  function openQuestionInTutor(item: QuestionItem) {
+  function openQuestionInTutor(item: QuestionItem, pickedIndex: number | null) {
     const correctOpt = item.options[item.correct_index] ?? '';
-    const preset = `Please explain this ${formatSubjectLabel(item.subject)} question step-by-step:\n"${item.question}"\nCorrect answer: ${correctOpt}`.slice(
-      0,
-      1200
-    );
+    const pickedOpt =
+      pickedIndex !== null && item.options[pickedIndex]
+        ? `${OPTION_LETTERS[pickedIndex]}: ${item.options[pickedIndex]}`
+        : 'Not answered';
+    const preset = [
+      `Please explain this ${formatSubjectLabel(item.subject)} question clearly step-by-step:`,
+      `Question: ${item.question}`,
+      `My answer: ${pickedOpt}`,
+      `Correct answer (${OPTION_LETTERS[item.correct_index] ?? 'A'}): ${correctOpt}`,
+    ]
+      .join('\n')
+      .slice(0, 1400);
     router.push({
       pathname: '/(student)/tutor',
-      params: { presetPrompt: preset },
+      params: {
+        presetPrompt: preset,
+        autoSend: '1',
+        subject: item.subject,
+      },
     });
   }
 
@@ -686,7 +741,7 @@ export function PracticeTab({
                 EUEE Exam Prep
               </Text>
               <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
-                Step 1: Pick Subject · Step 2: By Year or Chapter
+                Step 1: Pick Subject · Step 2: Pick Exam Year
               </Text>
             </View>
           </View>
@@ -699,7 +754,7 @@ export function PracticeTab({
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ paddingRight: 16 }}>
             <View className="flex-row gap-1.5">
-              {SUBJECTS.map((s) => (
+              {eueeSubjects.map((s) => (
                 <SpringPressable
                   key={s.id}
                   onPress={() => setEueeSubject(s.id)}
@@ -716,73 +771,61 @@ export function PracticeTab({
           </ScrollView>
 
           <Text style={{ color: colors.textSecondary }} className="font-jakarta-semibold text-[11px] uppercase">
-            2. Practice Mode
+            2. Select Exam Year
           </Text>
-          <View style={{ backgroundColor: colors.inputBg }} className="flex-row gap-2 rounded-xl p-1">
+          <View className="flex-row flex-wrap gap-2">
             <SpringPressable
-              containerClassName="flex-1"
-              onPress={() => setEueeFilterMode('year')}
-              style={{ backgroundColor: eueeFilterMode === 'year' ? colors.card : 'transparent' }}
-              className="flex-row items-center justify-center gap-1.5 rounded-lg py-2">
-              <Calendar size={14} color={eueeFilterMode === 'year' ? colors.accent : colors.textSecondary} />
+              onPress={() => setEueeYearFilter('all')}
+              style={{
+                backgroundColor: eueeYearFilter === 'all' ? colors.accent : colors.inputBg,
+              }}
+              className="flex-row items-center gap-1 rounded-xl px-3.5 py-2">
               <Text
-                style={{ color: eueeFilterMode === 'year' ? colors.text : colors.textSecondary }}
+                style={{ color: eueeYearFilter === 'all' ? '#FFFFFF' : colors.text }}
                 className="font-jakarta-semibold text-xs">
-                By Year
+                All Years Mix {!proActive ? '(10 Free)' : ''}
               </Text>
             </SpringPressable>
-            <SpringPressable
-              containerClassName="flex-1"
-              onPress={() => setEueeFilterMode('chapter')}
-              style={{ backgroundColor: eueeFilterMode === 'chapter' ? colors.card : 'transparent' }}
-              className="flex-row items-center justify-center gap-1.5 rounded-lg py-2">
-              <Layers size={14} color={eueeFilterMode === 'chapter' ? colors.accent : colors.textSecondary} />
-              <Text
-                style={{ color: eueeFilterMode === 'chapter' ? colors.text : colors.textSecondary }}
-                className="font-jakarta-semibold text-xs">
-                By Chapter
-              </Text>
-            </SpringPressable>
-          </View>
 
-          {eueeFilterMode === 'year' ? (
-            <View className="flex-row flex-wrap gap-2">
-              {availableYears.map((yr) => (
+            {availableYears.map((yr) => {
+              const active = eueeYearFilter === yr;
+              const isLockedYear = !proActive && yr !== FREE_EUEE_SAMPLE_YEAR;
+              return (
                 <SpringPressable
                   key={yr}
-                  onPress={() => setEueeYear(yr)}
-                  style={{ backgroundColor: eueeYear === yr ? colors.accent : colors.inputBg }}
-                  className="rounded-xl px-3.5 py-2">
+                  onPress={() => {
+                    if (isLockedYear) {
+                      setUnlockReason(
+                        `${yr} E.C. EUEE Past Exam is in Tinat Pro. Free students get ${FREE_EUEE_SAMPLE_YEAR} E.C. plus the first 10 mixed questions per subject.`
+                      );
+                      return;
+                    }
+                    setEueeYearFilter(yr);
+                  }}
+                  style={{
+                    backgroundColor: active
+                      ? colors.accent
+                      : isLockedYear
+                        ? isDark
+                          ? '#1E293B'
+                          : '#F8FAFC'
+                        : colors.inputBg,
+                    borderColor: isLockedYear ? '#D9A441' : 'transparent',
+                    borderWidth: isLockedYear ? 1 : 0,
+                  }}
+                  className="flex-row items-center gap-1.5 rounded-xl px-3.5 py-2">
+                  {isLockedYear ? <Lock size={12} color="#D9A441" /> : null}
                   <Text
-                    style={{ color: eueeYear === yr ? '#FFFFFF' : colors.text }}
+                    style={{
+                      color: active ? '#FFFFFF' : isLockedYear ? colors.textSecondary : colors.text,
+                    }}
                     className="font-jakarta-semibold text-xs">
-                    {yr} E.C.
+                    {yr} E.C.{!proActive && yr === FREE_EUEE_SAMPLE_YEAR ? ' (Free)' : ''}
                   </Text>
                 </SpringPressable>
-              ))}
-            </View>
-          ) : (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ paddingRight: 16 }}>
-              <View className="flex-row gap-1.5">
-                {CHAPTER_OPTIONS.map((ch) => (
-                  <SpringPressable
-                    key={ch}
-                    onPress={() => setEueeChapter(ch)}
-                    style={{ backgroundColor: eueeChapter === ch ? colors.accent : colors.inputBg }}
-                    className="rounded-full px-3.5 py-1.5">
-                    <Text
-                      style={{ color: eueeChapter === ch ? '#FFFFFF' : colors.text }}
-                      className="font-jakarta-semibold text-xs">
-                      {ch}
-                    </Text>
-                  </SpringPressable>
-                ))}
-              </View>
-            </ScrollView>
-          )}
+              );
+            })}
+          </View>
         </SurfaceCard>
       ) : (
         /* AI Quiz Generator */
@@ -829,7 +872,10 @@ export function PracticeTab({
                   <SpringPressable
                     key={g}
                     containerClassName="flex-1"
-                    onPress={() => setQuizGrade(g)}
+                    onPress={() => {
+                      userPickedQuizGradeRef.current = true;
+                      setQuizGrade(g);
+                    }}
                     style={{ backgroundColor: quizGrade === g ? colors.accent : colors.inputBg }}
                     className="items-center rounded-xl py-2">
                     <Text
@@ -1102,7 +1148,7 @@ export function PracticeTab({
           </View>
           <Text style={{ color: colors.text }} className="text-center font-jakarta-bold text-base">
             {formatSubjectLabel(eueeSubject)} ·{' '}
-            {eueeFilterMode === 'year' ? `${eueeYear} E.C.` : eueeChapter}
+            {eueeYearFilter === 'all' ? 'All Years Mix' : `${eueeYearFilter} E.C.`}
           </Text>
           <Text style={{ color: colors.textSecondary }} className="text-center font-jakarta text-xs">
             {questions.length} {questions.length === 1 ? 'question' : 'questions'}
@@ -1337,8 +1383,7 @@ export function PracticeTab({
             </View>
 
             {selected !== null ? (
-              <Animated.View
-                entering={FadeInDown.duration(220).springify()}
+              <View
                 style={{
                   backgroundColor:
                     selected === current.correct_index
@@ -1422,15 +1467,15 @@ export function PracticeTab({
                         )}
                       </SpringPressable>
                       <SpringPressable
-                        onPress={() => openQuestionInTutor(current)}
+                        onPress={() => openQuestionInTutor(current, selected)}
                         style={{
                           backgroundColor: colors.accentSoft,
                           borderColor: isDark ? '#1E3A8A' : '#BFDBFE',
                         }}
-                        className="min-h-[38px] flex-row items-center justify-center gap-1 rounded-lg border px-3">
+                        className="min-h-[38px] flex-row items-center justify-center gap-1.5 rounded-lg border px-3">
                         <MessageSquarePlus size={13} color={colors.accent} />
                         <Text style={{ color: colors.accent }} className="font-jakarta-bold text-[11px]">
-                          Tutor
+                          Ask AI Tutor to explain
                         </Text>
                       </SpringPressable>
                     </View>
@@ -1484,7 +1529,7 @@ export function PracticeTab({
                     </Text>
                   </SpringPressable>
                 ) : null}
-              </Animated.View>
+              </View>
             ) : null}
           </SurfaceCard>
           {isEueeMode && !proActive && totalEueeFound > FREE_EUEE_SAMPLE_LIMIT && (index + 1 >= questions.length || examSubmitted) ? (
@@ -1518,6 +1563,11 @@ export function PracticeTab({
           ) : null}
         </>
       )}
+      <ProUnlockModal
+        visible={Boolean(unlockReason)}
+        onClose={() => setUnlockReason(null)}
+        reason={unlockReason ?? undefined}
+      />
     </View>
   );
 }

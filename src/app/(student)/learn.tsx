@@ -12,8 +12,10 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FunctionSquare,
   GraduationCap,
   HelpCircle,
+  Lock,
   Video,
   X,
 } from 'lucide-react-native';
@@ -26,6 +28,7 @@ import {
   SpringPressable,
   SurfaceCard,
 } from '@/components/ui/AnimatedPrimitives';
+import { ProUnlockModal } from '@/components/ui/ProUnlockModal';
 import {
   formatGradeLabel,
   formatSubjectLabel,
@@ -34,7 +37,9 @@ import {
   normalizeGradeValue,
   SUBJECTS,
 } from '@/constants/curriculum';
+import { OFFLINE_FORMULAS, type FormulaSubjectId } from '@/constants/formulas';
 import { CARD_SHADOW } from '@/constants/theme';
+import { isProfilePro } from '@/lib/app-settings';
 import { triggerReferralQualification } from '@/lib/referrals';
 import {
   listMaterials,
@@ -72,6 +77,7 @@ export default function LearnScreen() {
     resumeIndex?: string;
   }>();
   const { session, profile, isOnline, dataVersion } = useApp();
+  const proActive = isProfilePro(profile);
   const defaultGrade = normalizeGradeValue(profile?.grade) ?? '12';
   const userPickedGradeRef = useRef(false);
 
@@ -79,6 +85,9 @@ export default function LearnScreen() {
   const [libraryGrade, setLibraryGrade] = useState<string>(defaultGrade);
   const [videoGrade, setVideoGrade] = useState<string>(defaultGrade);
   const [gradeMenuOpen, setGradeMenuOpen] = useState(false);
+  const [formulaModalOpen, setFormulaModalOpen] = useState(false);
+  const [formulaSubject, setFormulaSubject] = useState<FormulaSubjectId>('mathematics');
+  const [unlockReason, setUnlockReason] = useState<string | null>(null);
 
   // Videos sub-view: subject list -> subject videos
   const [selectedVideoSubject, setSelectedVideoSubject] = useState<string | null>(null);
@@ -228,6 +237,11 @@ export default function LearnScreen() {
 
   async function handleDownloadOrOpenMaterial(item: StudyMaterial) {
     setFileError('');
+
+    if (item.is_pro && !proActive) {
+      setUnlockReason(`"${item.title}" is a Tinat Pro resource. Free users have access to Unit 1 & sample study materials.`);
+      return;
+    }
 
     const existing = offlineFilesMap[item.id];
     if (existing?.localUri) {
@@ -506,6 +520,44 @@ export default function LearnScreen() {
               <ChevronRight size={20} color={isDark ? '#60A5FA' : '#2563EB'} />
             </SpringPressable>
           </AnimatedSection>
+
+          <View>
+            <SpringPressable
+              onPress={() => setFormulaModalOpen(true)}
+              className="flex-row items-center gap-4 rounded-[20px] border p-5"
+              style={[
+                CARD_SHADOW,
+                {
+                  backgroundColor: isDark ? '#1E1635' : '#F5F3FF',
+                  borderColor: isDark ? '#4C1D95' : '#DDD6FE',
+                  shadowColor: colors.shadowColor,
+                },
+              ]}>
+              <View
+                style={{ backgroundColor: isDark ? '#3B0764' : '#EDE9FE' }}
+                className="h-14 w-14 items-center justify-center rounded-2xl">
+                <FunctionSquare size={26} color={isDark ? '#A78BFA' : '#7C3AED'} />
+              </View>
+              <View className="flex-1">
+                <View className="flex-row items-center gap-2">
+                  <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                    Formula Hub (fx)
+                  </Text>
+                  <View className="rounded-full bg-emerald-500/15 px-2 py-0.5">
+                    <Text className="font-jakarta-bold text-[10px] text-emerald-600">
+                      100% OFFLINE
+                    </Text>
+                  </View>
+                </View>
+                <Text
+                  style={{ color: isDark ? '#C4B5FD' : '#5B21B6' }}
+                  className="mt-0.5 font-jakarta text-xs">
+                  Math, Physics &amp; Chemistry cheat sheets in clean notation
+                </Text>
+              </View>
+              <ChevronRight size={20} color={isDark ? '#A78BFA' : '#7C3AED'} />
+            </SpringPressable>
+          </View>
         </View>
       ) : activeView === 'library' ? (
         /* 1. Library Sub-View */
@@ -556,6 +608,7 @@ export default function LearnScreen() {
             const subjMeta = getSubjectMeta(fileItem.subject);
             const isSavedLocally = Boolean(offlineFilesMap[fileItem.id]?.localUri);
             const isBusy = downloadingId === fileItem.id;
+            const isLocked = Boolean(fileItem.is_pro && !proActive);
             return (
               <AnimatedSection key={fileItem.id} index={Math.min(idx, 6)}>
                 <SurfaceCard className="p-4">
@@ -579,9 +632,16 @@ export default function LearnScreen() {
                         {fileItem.exam_year ? ` · ${fileItem.exam_year}` : ''}
                       </Text>
                     </View>
-                    <View className="rounded-full bg-emerald-50 px-2 py-0.5">
-                      <Text className="font-jakarta-bold text-[10px] text-emerald-700">FREE</Text>
-                    </View>
+                    {fileItem.is_pro ? (
+                      <View className="flex-row items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5">
+                        <Lock size={10} color="#92400E" />
+                        <Text className="font-jakarta-bold text-[10px] text-amber-900">PRO</Text>
+                      </View>
+                    ) : (
+                      <View className="rounded-full bg-emerald-50 px-2 py-0.5">
+                        <Text className="font-jakarta-bold text-[10px] text-emerald-700">FREE</Text>
+                      </View>
+                    )}
                   </View>
 
                   <View className="mt-2 flex-row items-center gap-2">
@@ -595,10 +655,21 @@ export default function LearnScreen() {
                     onPress={() => void handleDownloadOrOpenMaterial(fileItem)}
                     disabled={isBusy}
                     className={`mt-3 min-h-[42px] flex-row items-center justify-center gap-2 rounded-xl ${
-                      isSavedLocally ? 'bg-emerald-600' : 'bg-[#2563EB]'
+                      isLocked
+                        ? 'bg-[#0F1E36]'
+                        : isSavedLocally
+                          ? 'bg-emerald-600'
+                          : 'bg-[#2563EB]'
                     }`}>
                     {isBusy ? (
                       <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : isLocked ? (
+                      <>
+                        <Lock size={14} color="#D9A441" />
+                        <Text className="font-jakarta-bold text-xs text-[#D9A441]">
+                          Unlock with Tinat Pro
+                        </Text>
+                      </>
                     ) : isSavedLocally ? (
                       <>
                         <ExternalLink size={15} color="#FFFFFF" />
@@ -835,6 +906,107 @@ export default function LearnScreen() {
           />
         </View>
       )}
+
+      {/* Offline Formula Hub Modal */}
+      <Modal
+        visible={formulaModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFormulaModalOpen(false)}>
+        <View className="flex-1 justify-end bg-black/55">
+          <View
+            style={{ backgroundColor: colors.card }}
+            className="max-h-[86%] rounded-t-3xl p-5">
+            <View
+              style={{ borderBottomColor: colors.border }}
+              className="flex-row items-center justify-between border-b pb-3">
+              <View>
+                <Text style={{ color: colors.text }} className="font-jakarta-bold text-lg">
+                  Offline Formula Hub (fx)
+                </Text>
+                <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
+                  Works 100% offline · Grades 9–12 &amp; EUEE essentials
+                </Text>
+              </View>
+              <SpringPressable
+                onPress={() => setFormulaModalOpen(false)}
+                style={{ backgroundColor: colors.inputBg }}
+                className="h-9 w-9 items-center justify-center rounded-full">
+                <X size={16} color={colors.text} />
+              </SpringPressable>
+            </View>
+
+            <View className="mt-3 flex-row gap-2">
+              {(
+                [
+                  ['mathematics', 'Mathematics'],
+                  ['physics', 'Physics'],
+                  ['chemistry', 'Chemistry'],
+                ] as [FormulaSubjectId, string][]
+              ).map(([key, label]) => {
+                const active = formulaSubject === key;
+                return (
+                  <SpringPressable
+                    key={key}
+                    containerClassName="flex-1"
+                    onPress={() => setFormulaSubject(key)}
+                    style={{
+                      backgroundColor: active ? colors.accent : colors.inputBg,
+                      borderColor: active ? colors.accent : colors.border,
+                    }}
+                    className="items-center rounded-xl border py-2.5">
+                    <Text
+                      style={{ color: active ? '#FFFFFF' : colors.text }}
+                      className="font-jakarta-bold text-xs">
+                      {label}
+                    </Text>
+                  </SpringPressable>
+                );
+              })}
+            </View>
+
+            <ScrollView
+              className="mt-3"
+              contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
+              {OFFLINE_FORMULAS[formulaSubject].map((item) => (
+                <View
+                  key={item.title}
+                  style={{ backgroundColor: colors.inputBg, borderColor: colors.border }}
+                  className="rounded-2xl border p-3.5">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Text style={{ color: colors.text }} className="flex-1 font-jakarta-bold text-sm">
+                      {item.title}
+                    </Text>
+                    <View
+                      style={{ backgroundColor: colors.accentSoft }}
+                      className="rounded-full px-2 py-0.5">
+                      <Text style={{ color: colors.accent }} className="font-jakarta-bold text-[10px]">
+                        {item.grade}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text
+                    style={{ color: colors.accent }}
+                    className="mt-2 font-jakarta-bold text-sm leading-5">
+                    {item.formula}
+                  </Text>
+                  <Text
+                    style={{ color: colors.textSecondary }}
+                    className="mt-1 font-jakarta text-xs leading-4">
+                    {item.note}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <ProUnlockModal
+        visible={Boolean(unlockReason)}
+        onClose={() => setUnlockReason(null)}
+        reason={unlockReason ?? undefined}
+      />
 
       {/* Compact Grade ▾ Dropdown Modal for Library */}
       <Modal

@@ -9,6 +9,7 @@ import {
   getCachedAppSettings,
   type NormalizedAppSettings,
 } from '@/lib/app-settings';
+import { normalizeGradeValue, normalizeStreamValue } from '@/constants/curriculum';
 import { getOfflineDb, getPendingOutboxCount } from '@/lib/offline-db';
 import { ensureUserReferralCode } from '@/lib/referrals';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -56,6 +57,20 @@ interface AppContextValue {
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+
+function normalizeProfileFields(raw: Profile): Profile {
+  const normalizedGrade = normalizeGradeValue(raw.grade);
+  const normalizedStream = normalizedGrade
+    ? normalizeStreamValue(raw.stream, normalizedGrade)
+    : raw.stream
+      ? normalizeStreamValue(raw.stream, null)
+      : null;
+  return {
+    ...raw,
+    grade: normalizedGrade,
+    stream: normalizedStream,
+  };
+}
 
 function buildFallbackProfile(user: User): Profile {
   const metaFullName =
@@ -153,7 +168,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const error = res?.error ?? null;
 
         if (!error && data) {
-          let typed = data as Profile;
+          let typed = normalizeProfileFields(data as Profile);
           if (!typed.referral_code || !typed.referral_code.trim()) {
             const generatedCode = await withTimeout(
               ensureUserReferralCode(user.id, typed.referral_code),
@@ -203,7 +218,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           );
 
           if (upsertedRes && !upsertedRes.error && upsertedRes.data) {
-            const typed = upsertedRes.data as Profile;
+            const typed = normalizeProfileFields(upsertedRes.data as Profile);
             setProfile(typed);
             await AsyncStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(typed));
             return;
@@ -349,7 +364,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
           if (cachedProfileRaw) {
             try {
-              const parsed = JSON.parse(cachedProfileRaw) as Profile;
+              const parsed = normalizeProfileFields(JSON.parse(cachedProfileRaw) as Profile);
               hydratedProfile = parsed;
               profileIdRef.current = parsed.id;
               setProfile(parsed);

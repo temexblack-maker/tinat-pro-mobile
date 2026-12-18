@@ -100,6 +100,18 @@ export const STREAMS: { id: StudyStream; label: string }[] = [
 
 export const ADMIN_EMAIL = 'temexblack@gmail.com';
 
+export const PRO_MONTHLY_PRICE_ETB = 120;
+export const PRO_YEARLY_PRICE_ETB = 690;
+export const FREE_DAILY_AI_TUTOR_LIMIT = 5;
+export const EUEE_TARGET_DATE_ISO = '2027-06-15';
+
+export function getDaysUntilEuee(targetIso = EUEE_TARGET_DATE_ISO): number {
+  const targetMs = new Date(`${targetIso}T06:00:00Z`).getTime();
+  if (!Number.isFinite(targetMs)) return 0;
+  const diffDays = Math.ceil((targetMs - Date.now()) / 86_400_000);
+  return Math.max(0, diffDays);
+}
+
 export function addisTodayKey(date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Addis_Ababa',
@@ -109,16 +121,34 @@ export function addisTodayKey(date = new Date()): string {
   }).format(date);
 }
 
-/** Normalize raw grade strings (e.g. '12', 'grade_12', 'Grade 12', 'euee') to canonical GradeLevel. */
-export function normalizeGradeValue(raw?: string | null): GradeLevel | null {
-  if (!raw) return null;
-  const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+/** Normalize raw grade values (e.g. '12', 12, 'grade_12', 'Grade 12', 'euee') to canonical GradeLevel. */
+export function normalizeGradeValue(raw?: string | number | null): GradeLevel | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!cleaned) return null;
   if (cleaned === 'exam_prep' || cleaned === 'euee' || cleaned === 'euee_prep' || cleaned === 'national_exam_prep') {
     return 'exam_prep';
   }
   const match = cleaned.match(/(?:grade_)?(9|10|11|12)$/);
   if (match) return match[1] as GradeLevel;
   return null;
+}
+
+/** Normalize raw study stream values with safe grade-aware fallback. */
+export function normalizeStreamValue(
+  raw?: string | null,
+  normalizedGrade?: GradeLevel | null
+): StudyStream {
+  if (normalizedGrade === '9' || normalizedGrade === '10') {
+    return 'general';
+  }
+  if (raw) {
+    const cleaned = String(raw).trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (cleaned === 'natural' || cleaned === 'natural_science') return 'natural';
+    if (cleaned === 'social' || cleaned === 'social_science') return 'social';
+    if (cleaned === 'general' && !normalizedGrade) return 'general';
+  }
+  return 'natural';
 }
 
 /** Normalize subject names or slugs to canonical SUBJECTS id. */

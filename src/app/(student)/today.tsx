@@ -12,6 +12,7 @@ import {
   Crown,
   Flame,
   Gift,
+  GraduationCap,
   HelpCircle,
   Layers,
   Moon,
@@ -36,6 +37,7 @@ import {
 import {
   formatGradeLabel,
   formatSubjectLabel,
+  getDaysUntilEuee,
   getSubjectMeta,
 } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
@@ -179,6 +181,7 @@ export default function TodayScreen() {
   const taskPercent = tasksTotal > 0 ? Math.round((tasksDone / tasksTotal) * 100) : 0;
   const streakDays = stats?.studyStreakDays ?? 0;
   const streakPercent = Math.min(100, Math.round((streakDays / 7) * 100));
+  const daysUntilEuee = getDaysUntilEuee();
 
   function handleHeroCta() {
     if (continueState) {
@@ -280,6 +283,42 @@ export default function TodayScreen() {
           className="mt-2 font-jakarta-bold text-2xl">
           Keep going, {displayName}.
         </Text>
+      </AnimatedSection>
+
+      {/* EUEE Countdown Card */}
+      <AnimatedSection index={1} className="mt-3">
+        <View
+          className="flex-row items-center justify-between gap-3 rounded-[18px] border px-4 py-3"
+          style={[
+            CARD_SHADOW,
+            {
+              backgroundColor: isDark ? '#172554' : '#EFF6FF',
+              borderColor: isDark ? '#1E3A8A' : '#BFDBFE',
+              shadowColor: colors.shadowColor,
+            },
+          ]}>
+          <View className="flex-1 flex-row items-center gap-2.5">
+            <View
+              style={{ backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }}
+              className="h-10 w-10 items-center justify-center rounded-xl">
+              <GraduationCap size={20} color={isDark ? '#FBBF24' : '#1D4ED8'} />
+            </View>
+            <View className="flex-1">
+              <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
+                {daysUntilEuee} Days Until EUEE
+              </Text>
+              <Text style={{ color: colors.textSecondary }} className="font-jakarta text-[11px]">
+                Stay consistent · Past exams &amp; timer ready
+              </Text>
+            </View>
+          </View>
+          <SpringPressable
+            onPress={() => router.push({ pathname: '/(student)/learn', params: { tab: 'euee' } })}
+            style={{ backgroundColor: colors.accent }}
+            className="rounded-xl px-3 py-2">
+            <Text className="font-jakarta-bold text-xs text-white">Practice EUEE →</Text>
+          </SpringPressable>
+        </View>
       </AnimatedSection>
 
       {/* Vibrant SVG Gradient Hero Card */}

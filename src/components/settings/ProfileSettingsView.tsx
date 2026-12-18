@@ -35,7 +35,7 @@ import {
   SpringPressable,
   SurfaceCard,
 } from '@/components/ui/AnimatedPrimitives';
-import { GRADES, normalizeGradeValue, STREAMS } from '@/constants/curriculum';
+import { GRADES, normalizeGradeValue, normalizeStreamValue, STREAMS } from '@/constants/curriculum';
 import { CARD_SHADOW } from '@/constants/theme';
 import { isProfilePro } from '@/lib/app-settings';
 import { getDailyRemindersEnabled, setDailyRemindersEnabled } from '@/lib/study-reminders';
@@ -43,15 +43,6 @@ import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/AppProvider';
 import { useAppTheme } from '@/providers/ThemeProvider';
 import type { AppLanguage, GradeLevel, StudyStream } from '@/types/database';
-
-function normalizeStreamValue(raw?: string | null): StudyStream | null {
-  if (!raw) return null;
-  const cleaned = raw.trim().toLowerCase();
-  if (cleaned === 'natural' || cleaned === 'natural_science') return 'natural';
-  if (cleaned === 'social' || cleaned === 'social_science') return 'social';
-  if (cleaned === 'general') return 'general';
-  return null;
-}
 
 export function ProfileSettingsView() {
   const router = useRouter();
@@ -80,8 +71,11 @@ export function ProfileSettingsView() {
   const [fullName, setFullName] = useState(profile?.full_name ?? profile?.nickname ?? '');
   const [phone, setPhone] = useState(authPhone);
   const [schoolName, setSchoolName] = useState(profile?.school_name ?? '');
-  const [grade, setGrade] = useState<GradeLevel | null>(normalizeGradeValue(profile?.grade));
-  const [stream, setStream] = useState<StudyStream | null>(normalizeStreamValue(profile?.stream));
+  const initialGrade = normalizeGradeValue(profile?.grade) ?? '12';
+  const [grade, setGrade] = useState<GradeLevel | null>(initialGrade);
+  const [stream, setStream] = useState<StudyStream | null>(
+    normalizeStreamValue(profile?.stream, initialGrade)
+  );
   const [language, setLanguage] = useState<AppLanguage>(aiLanguage);
   const [championshipOptIn, setChampionshipOptIn] = useState(
     profile?.championship_opt_in ?? false
@@ -103,16 +97,10 @@ export function ProfileSettingsView() {
   useEffect(() => {
     if (profile) {
       setFullName(profile.full_name ?? profile.nickname);
-      const nextGrade = normalizeGradeValue(profile.grade);
-      const nextStream = normalizeStreamValue(profile.stream);
+      const nextGrade = normalizeGradeValue(profile.grade) ?? '12';
+      const nextStream = normalizeStreamValue(profile.stream, nextGrade);
       setGrade(nextGrade);
-      if (nextGrade === '9' || nextGrade === '10') {
-        setStream('general');
-      } else if (nextStream === 'general' && (nextGrade === '11' || nextGrade === '12' || nextGrade === 'exam_prep')) {
-        setStream('natural');
-      } else {
-        setStream(nextStream);
-      }
+      setStream(nextStream);
       setLanguage(aiLanguage);
       setSchoolName(profile.school_name ?? '');
       setChampionshipOptIn(profile.championship_opt_in);
@@ -260,6 +248,24 @@ export function ProfileSettingsView() {
     Alert.alert(
       'Help & Support',
       'Telegram handle "@temex28" copied to clipboard. Message us anytime for help!'
+    );
+  }
+
+  async function handleCallSupport() {
+    const telUrl = 'tel:0928406343';
+    try {
+      const supported = await Linking.canOpenURL(telUrl);
+      if (supported) {
+        await Linking.openURL(telUrl);
+        return;
+      }
+    } catch {
+      // Fall back to clipboard if dialer cannot be launched
+    }
+    await Clipboard.setStringAsync('0928406343').catch(() => {});
+    Alert.alert(
+      'Support Phone Copied',
+      'Support phone number "0928406343" copied to clipboard.'
     );
   }
 
@@ -767,32 +773,47 @@ export function ProfileSettingsView() {
           <ChevronRight size={18} color={colors.accent} />
         </SpringPressable>
 
-        <SpringPressable
-          onPress={() => void handleOpenSupport()}
-          className="flex-row items-center gap-3 rounded-[18px] border p-4"
-          style={[
-            CARD_SHADOW,
-            {
-              backgroundColor: colors.card,
-              borderColor: colors.border,
-              shadowColor: colors.shadowColor,
-            },
-          ]}>
-          <View
-            style={{ backgroundColor: isDark ? '#172554' : '#EFF6FF' }}
-            className="h-10 w-10 items-center justify-center rounded-xl">
-            <MessageCircle size={20} color={colors.accent} />
-          </View>
-          <View className="flex-1">
+        <SurfaceCard className="gap-3 p-4">
+          <View className="flex-row items-center gap-2">
+            <MessageCircle size={18} color={colors.accent} />
             <Text style={{ color: colors.text }} className="font-jakarta-bold text-sm">
-              Help &amp; Support (@temex28)
-            </Text>
-            <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
-              Message Tinat Pro support directly on Telegram
+              Help &amp; Support Desk
             </Text>
           </View>
-          <ChevronRight size={18} color={colors.accent} />
-        </SpringPressable>
+          <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
+            Questions, Telebirr verification, or school partnerships — reach us directly:
+          </Text>
+          <View className="flex-row gap-2.5">
+            <SpringPressable
+              containerClassName="flex-1"
+              onPress={() => void handleOpenSupport()}
+              style={{
+                backgroundColor: isDark ? '#172554' : '#EFF6FF',
+                borderColor: isDark ? '#1E3A8A' : '#BFDBFE',
+              }}
+              className="flex-row items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3">
+              <MessageCircle size={15} color={colors.accent} />
+              <Text style={{ color: colors.accent }} className="font-jakarta-bold text-xs">
+                Telegram @temex28
+              </Text>
+            </SpringPressable>
+            <SpringPressable
+              containerClassName="flex-1"
+              onPress={() => void handleCallSupport()}
+              style={{
+                backgroundColor: isDark ? '#064E3B' : '#ECFDF5',
+                borderColor: isDark ? '#047857' : '#A7F3D0',
+              }}
+              className="flex-row items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3">
+              <Phone size={15} color={isDark ? '#34D399' : '#059669'} />
+              <Text
+                style={{ color: isDark ? '#6EE7B7' : '#065F46' }}
+                className="font-jakarta-bold text-xs">
+                Call 0928406343
+              </Text>
+            </SpringPressable>
+          </View>
+        </SurfaceCard>
 
         <SurfaceCard className="p-4">
           <View className="flex-row items-center gap-2">

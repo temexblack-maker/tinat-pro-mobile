@@ -29,6 +29,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { BootFallbackView } from '@/components/BootFallbackView';
 import { AnimatedProgressBar, SpringPressable } from '@/components/ui/AnimatedPrimitives';
 import { CARD_SHADOW } from '@/constants/theme';
+import { PRO_MONTHLY_PRICE_ETB, PRO_YEARLY_PRICE_ETB } from '@/constants/curriculum';
 import { isProfilePro } from '@/lib/app-settings';
 import { uriToArrayBuffer } from '@/lib/edge-functions';
 import {
@@ -61,6 +62,7 @@ export default function BillingScreen() {
   const userId = session?.user?.id;
 
   const [activeTab, setActiveTab] = useState<BillingTab>('pay');
+  const [selectedPlan, setSelectedPlan] = useState<'monthly' | 'yearly'>('monthly');
   const [history, setHistory] = useState<PaymentRequestRecord[]>([]);
   const [refStats, setRefStats] = useState<ReferralDashboardStats>({
     balanceEtb: 0,
@@ -79,6 +81,12 @@ export default function BillingScreen() {
   const [statusMsg, setStatusMsg] = useState('');
 
   const proActive = isProfilePro(profile);
+  const monthlyPriceEtb =
+    appSettings.proMonthlyPriceEtb >= PRO_MONTHLY_PRICE_ETB
+      ? appSettings.proMonthlyPriceEtb
+      : PRO_MONTHLY_PRICE_ETB;
+  const yearlyPriceEtb = PRO_YEARLY_PRICE_ETB;
+  const selectedAmountEtb = selectedPlan === 'yearly' ? yearlyPriceEtb : monthlyPriceEtb;
 
   const loadBilling = useCallback(async () => {
     if (!userId || !isOnline || !isSupabaseConfigured) return;
@@ -175,7 +183,7 @@ export default function BillingScreen() {
         user_id: userId,
         payment_method: method,
         transaction_ref: cleanRef,
-        amount_etb: appSettings.proMonthlyPriceEtb,
+        amount_etb: selectedAmountEtb,
         receipt_path: storagePath,
         status: 'pending',
       });
@@ -185,7 +193,7 @@ export default function BillingScreen() {
           user_id: userId,
           payment_method: method,
           transaction_id: cleanRef,
-          amount_etb: appSettings.proMonthlyPriceEtb,
+          amount_etb: selectedAmountEtb,
           screenshot_url: storagePath,
           status: 'pending',
         });
@@ -223,7 +231,7 @@ export default function BillingScreen() {
     }
   }
 
-  const targetPrice = Math.max(1, appSettings.proMonthlyPriceEtb || 100);
+  const targetPrice = Math.max(1, monthlyPriceEtb || PRO_MONTHLY_PRICE_ETB);
   const rewardEach = Math.max(1, appSettings.referralRewardEtb || 10);
   const refProgress = Math.min(100, Math.round((refStats.balanceEtb / targetPrice) * 100));
   const moreNeeded = Math.max(0, Math.ceil((targetPrice - refStats.balanceEtb) / rewardEach));
@@ -326,11 +334,11 @@ export default function BillingScreen() {
             <Text className="font-jakarta-bold text-xs uppercase text-[#D9A441]">Pro</Text>
           </View>
           <Text className="mt-1 font-jakarta-bold text-xl text-white">
-            {appSettings.proMonthlyPriceEtb} ETB
-            <Text className="font-jakarta text-xs text-slate-300">
-              {' '}
-              / {appSettings.proDurationDays}d
-            </Text>
+            {monthlyPriceEtb} ETB
+            <Text className="font-jakarta text-xs text-slate-300"> / month</Text>
+          </Text>
+          <Text className="font-jakarta-semibold text-[11px] text-[#D9A441]">
+            or {yearlyPriceEtb} ETB / year (Best Value)
           </Text>
           <View className="mt-2.5 gap-1">
             <Text className="font-jakarta text-xs text-slate-200">
@@ -402,7 +410,7 @@ export default function BillingScreen() {
                 Earn Pro Free by Inviting Friends
               </Text>
               <Text style={{ color: colors.textSecondary }} className="font-jakarta text-xs">
-                {rewardEach} ETB per verified student · {appSettings.proMonthlyPriceEtb} ETB unlocks{' '}
+                {rewardEach} ETB per verified student · {monthlyPriceEtb} ETB unlocks{' '}
                 {appSettings.proDurationDays} days Pro
               </Text>
             </View>
@@ -455,6 +463,76 @@ export default function BillingScreen() {
         </View>
       ) : (
         <>
+          {/* Choose Monthly or Yearly Plan */}
+          <View
+            className="mt-4 gap-2.5 rounded-[18px] border p-4"
+            style={[
+              CARD_SHADOW,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                shadowColor: colors.shadowColor,
+              },
+            ]}>
+            <Text
+              style={{ color: colors.textSecondary }}
+              className="font-jakarta-bold text-xs uppercase tracking-wider">
+              1. Choose Your Plan
+            </Text>
+            <View className="flex-row gap-2.5">
+              <SpringPressable
+                containerClassName="flex-1"
+                onPress={() => setSelectedPlan('monthly')}
+                style={{
+                  backgroundColor: selectedPlan === 'monthly' ? colors.accent : colors.inputBg,
+                  borderColor: selectedPlan === 'monthly' ? colors.accent : colors.border,
+                }}
+                className="rounded-xl border p-3">
+                <Text
+                  style={{ color: selectedPlan === 'monthly' ? '#FFFFFF' : colors.text }}
+                  className="font-jakarta-bold text-sm">
+                  {monthlyPriceEtb} ETB
+                </Text>
+                <Text
+                  style={{
+                    color: selectedPlan === 'monthly' ? '#DBEAFE' : colors.textSecondary,
+                  }}
+                  className="font-jakarta text-[11px]">
+                  Monthly
+                </Text>
+              </SpringPressable>
+
+              <SpringPressable
+                containerClassName="flex-1"
+                onPress={() => setSelectedPlan('yearly')}
+                style={{
+                  backgroundColor: selectedPlan === 'yearly' ? '#0F1E36' : colors.inputBg,
+                  borderColor: selectedPlan === 'yearly' ? '#D9A441' : colors.border,
+                }}
+                className="rounded-xl border p-3">
+                <View className="flex-row items-center justify-between">
+                  <Text
+                    style={{ color: selectedPlan === 'yearly' ? '#FFFFFF' : colors.text }}
+                    className="font-jakarta-bold text-sm">
+                    {yearlyPriceEtb} ETB
+                  </Text>
+                  <View className="rounded bg-[#D9A441] px-1.5 py-0.5">
+                    <Text className="font-jakarta-bold text-[8px] uppercase text-[#0F1E36]">
+                      Best Value
+                    </Text>
+                  </View>
+                </View>
+                <Text
+                  style={{
+                    color: selectedPlan === 'yearly' ? '#CBD5E1' : colors.textSecondary,
+                  }}
+                  className="font-jakarta text-[11px]">
+                  Yearly (Save 52%)
+                </Text>
+              </SpringPressable>
+            </View>
+          </View>
+
           {/* Admin Telebirr & CBE Account Numbers */}
           <View
             className="mt-4 gap-3 rounded-[18px] border p-4"
@@ -469,7 +547,7 @@ export default function BillingScreen() {
             <Text
               style={{ color: colors.textSecondary }}
               className="font-jakarta-bold text-xs uppercase tracking-wider">
-              Transfer {appSettings.proMonthlyPriceEtb} ETB to one of these accounts
+              2. Transfer {selectedAmountEtb} ETB to one of these accounts
             </Text>
 
             <View
@@ -564,7 +642,7 @@ export default function BillingScreen() {
               },
             ]}>
             <Text style={{ color: colors.text }} className="font-jakarta-bold text-base">
-              Submit Payment Reference ({appSettings.proMonthlyPriceEtb} ETB)
+              Submit Payment Reference ({selectedAmountEtb} ETB)
             </Text>
 
             <View className="flex-row gap-2">

@@ -1,7 +1,6 @@
 import React, { useEffect } from 'react';
 import { Pressable, type PressableProps, type StyleProp, View, type ViewProps, type ViewStyle } from 'react-native';
 import Animated, {
-  FadeInDown,
   useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
@@ -64,22 +63,18 @@ export function SpringPressable({
   );
 }
 
-/** Staggered FadeInDown entrance container for screen sections. */
+/** Immediate visible section wrapper (avoids Reanimated cold-start opacity:0 stalls on Android). */
 export function AnimatedSection({
-  index = 0,
+  index: _index = 0,
   children,
   className,
   style,
   ...rest
 }: ViewProps & { index?: number; className?: string }) {
   return (
-    <Animated.View
-      entering={FadeInDown.delay(index * 60).springify().damping(18)}
-      className={className}
-      style={style}
-      {...rest}>
+    <View className={className} style={style} {...rest}>
       {children}
-    </Animated.View>
+    </View>
   );
 }
 

@@ -27,17 +27,17 @@ export interface NormalizedAppSettings {
 
 export const DEFAULT_APP_SETTINGS: NormalizedAppSettings = {
   settingsRowId: 1,
-  proMonthlyPriceEtb: 100,
+  proMonthlyPriceEtb: 120,
   referralRewardEtb: 10,
   proDurationDays: 30,
-  freeAiTutorDailyLimit: 3,
+  freeAiTutorDailyLimit: 5,
   freeAiQuizDailyLimit: 1,
   telebirrNumber: '',
   telebirrName: '',
   cbeBirrNumber: '',
   referralsEnabled: true,
-  proPriceEtb: 100,
-  basicDailyAiLimit: 3,
+  proPriceEtb: 120,
+  basicDailyAiLimit: 5,
   proDailyAiLimit: 50,
   telebirrAccount: '',
   cbeAccount: '',
@@ -105,12 +105,13 @@ export function normalizeAppSettings(
       ? raw.pro_duration_days
       : DEFAULT_APP_SETTINGS.proDurationDays;
 
-  const freeAiTutorDailyLimit =
+  const rawFreeAiTutorDailyLimit =
     typeof raw.free_ai_tutor_daily_limit === 'number' && raw.free_ai_tutor_daily_limit >= 0
       ? raw.free_ai_tutor_daily_limit
       : typeof raw.basic_daily_ai_limit === 'number' && raw.basic_daily_ai_limit >= 0
         ? raw.basic_daily_ai_limit
         : (freePlan?.ai ?? DEFAULT_APP_SETTINGS.freeAiTutorDailyLimit);
+  const freeAiTutorDailyLimit = Math.max(5, rawFreeAiTutorDailyLimit);
 
   const freeAiQuizDailyLimit =
     typeof raw.free_ai_quiz_daily_limit === 'number' && raw.free_ai_quiz_daily_limit >= 0

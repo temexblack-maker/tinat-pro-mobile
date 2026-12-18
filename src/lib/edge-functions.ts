@@ -23,12 +23,16 @@ export async function invokeEdgeFunction<TResponse>(
     }
   );
 
+  const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
   const timeoutPromise = new Promise<never>((_resolve, reject) => {
     timerId = setTimeout(() => {
       controller.abort();
-      reject(new Error('Connection slow — request timed out after 15s.'));
+      reject(new Error(`Connection slow — request timed out after ${timeoutSec}s.`));
     }, timeoutMs);
   });
+
+  // Prevent unhandled rejection if invokePromise rejects after timeout wins the race
+  void invokePromise.catch(() => {});
 
   let data: (TResponse & { error?: string }) | null = null;
   let error: unknown = null;
