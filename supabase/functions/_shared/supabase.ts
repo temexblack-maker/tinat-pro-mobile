@@ -62,9 +62,10 @@ const STANDARD_GEMINI_MODELS = [
 ];
 
 const FAST_GEMINI_MODELS = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-2.0-flash-lite',
   'gemini-2.0-flash',
-  'gemini-2.5-flash',
 ];
 
 async function discoverFlashModels(geminiKey: string): Promise<string[]> {
@@ -77,14 +78,17 @@ async function discoverFlashModels(geminiKey: string): Promise<string[]> {
       models?: { name?: string; supportedGenerationMethods?: string[] }[];
     };
     return (data.models ?? [])
-      .filter(
-        (m) =>
-          m.name &&
+      .filter((m) => {
+        const name = m.name ?? '';
+        return (
+          /^models\/gemini-.*flash/i.test(name) &&
           m.supportedGenerationMethods?.includes('generateContent') &&
-          /flash/i.test(m.name)
-      )
-      .map((m) => m.name!.replace(/^models\//, ''))
-      .reverse();
+          !/(tts|image|audio|video|live|embed|aqa|robotics|computer|vision|gemma|native-audio)/i.test(
+            name
+          )
+        );
+      })
+      .map((m) => m.name!.replace(/^models\//, ''));
   } catch {
     return [];
   }
@@ -97,7 +101,7 @@ export async function callGeminiWithFallback(
 ): Promise<{ model: string; data: Record<string, unknown> }> {
   const failures: string[] = [];
   const tried = new Set<string>();
-  const fastMode = Boolean(options?.fastMode);
+  const fastMode = options?.fastMode !== false;
   const preferredModels = fastMode ? FAST_GEMINI_MODELS : STANDARD_GEMINI_MODELS;
 
   async function tryModels(models: string[]) {
@@ -144,14 +148,14 @@ export async function callGeminiWithFallback(
       console.error(`Gemini model ${model} failed (${res.status}):`, reason);
       failures.push(`${model} (${res.status}): ${reason}`);
 
-      // Key invalid / permission denied / bad request: don't waste retries on other models
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
+      // Key invalid / permission denied: don't waste retries on other models
+      if (res.status === 401 || res.status === 403) {
         throw jsonResponse(
           {
             error: `Gemini API key/request rejected (${res.status}): ${reason}`,
             geminiStatus: res.status,
           },
-          res.status === 400 ? 400 : 502
+          502
         );
       }
     }

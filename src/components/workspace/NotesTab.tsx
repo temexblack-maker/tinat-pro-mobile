@@ -157,11 +157,15 @@ export function NotesTab() {
       if (rowErr || !uploadRow) throw new Error(rowErr?.message ?? 'Upload record failed.');
 
       const chosenSubject = subject === 'general' ? undefined : subject;
-      const job = await invokeEdgeFunction<AiNotesJobResponse>('ai-generate-notes', {
-        uploadId: uploadRow.id,
-        requestId: generateUuid(),
-        subject: chosenSubject,
-      });
+      const job = await invokeEdgeFunction<AiNotesJobResponse>(
+        'ai-generate-notes',
+        {
+          uploadId: uploadRow.id,
+          requestId: generateUuid(),
+          subject: chosenSubject,
+        },
+        { timeoutMs: 45_000 }
+      );
 
       const res = job.result;
       if (res) {

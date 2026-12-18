@@ -7,6 +7,7 @@ const SETTINGS_CACHE_KEY = 'tinat:cached_app_settings_v2';
 export interface NormalizedAppSettings {
   settingsRowId: string | number;
   proMonthlyPriceEtb: number;
+  proYearlyPriceEtb: number;
   referralRewardEtb: number;
   proDurationDays: number;
   freeAiTutorDailyLimit: number;
@@ -28,6 +29,7 @@ export interface NormalizedAppSettings {
 export const DEFAULT_APP_SETTINGS: NormalizedAppSettings = {
   settingsRowId: 1,
   proMonthlyPriceEtb: 120,
+  proYearlyPriceEtb: 690,
   referralRewardEtb: 10,
   proDurationDays: 30,
   freeAiTutorDailyLimit: 5,
@@ -95,6 +97,11 @@ export function normalizeAppSettings(
         ? raw.pro_price_etb
         : (proPlan?.price ?? DEFAULT_APP_SETTINGS.proMonthlyPriceEtb);
 
+  const proYearlyPriceEtb =
+    typeof raw.pro_yearly_price_etb === 'number' && raw.pro_yearly_price_etb > 0
+      ? raw.pro_yearly_price_etb
+      : DEFAULT_APP_SETTINGS.proYearlyPriceEtb;
+
   const referralRewardEtb =
     typeof raw.referral_reward_etb === 'number' && raw.referral_reward_etb >= 0
       ? raw.referral_reward_etb
@@ -135,6 +142,7 @@ export function normalizeAppSettings(
   return {
     settingsRowId: raw.id ?? 1,
     proMonthlyPriceEtb,
+    proYearlyPriceEtb,
     referralRewardEtb,
     proDurationDays,
     freeAiTutorDailyLimit,

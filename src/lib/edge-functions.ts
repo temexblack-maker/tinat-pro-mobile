@@ -1,6 +1,7 @@
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 const DEFAULT_EDGE_TIMEOUT_MS = 15_000;
+const NOTES_GEN_TIMEOUT_MS = 45_000;
 
 export async function invokeEdgeFunction<TResponse>(
   functionName: string,
@@ -11,7 +12,9 @@ export async function invokeEdgeFunction<TResponse>(
     throw new Error('Supabase environment variables are not configured.');
   }
 
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_EDGE_TIMEOUT_MS;
+  const timeoutMs =
+    options?.timeoutMs ??
+    (functionName === 'ai-generate-notes' ? NOTES_GEN_TIMEOUT_MS : DEFAULT_EDGE_TIMEOUT_MS);
   const controller = new AbortController();
   let timerId: ReturnType<typeof setTimeout> | null = null;
 

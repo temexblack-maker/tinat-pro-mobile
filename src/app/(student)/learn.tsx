@@ -514,7 +514,7 @@ export default function LearnScreen() {
                 <Text
                   style={{ color: isDark ? '#93C5FD' : '#1E3A8A' }}
                   className="mt-0.5 font-jakarta text-xs">
-                  Timed Grade 12 national exams by Year or Chapter
+                  Timed Grade 12 national exams by Subject &amp; Year
                 </Text>
               </View>
               <ChevronRight size={20} color={isDark ? '#60A5FA' : '#2563EB'} />

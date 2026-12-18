@@ -85,7 +85,8 @@ export default function BillingScreen() {
     appSettings.proMonthlyPriceEtb >= PRO_MONTHLY_PRICE_ETB
       ? appSettings.proMonthlyPriceEtb
       : PRO_MONTHLY_PRICE_ETB;
-  const yearlyPriceEtb = PRO_YEARLY_PRICE_ETB;
+  const yearlyPriceEtb =
+    appSettings.proYearlyPriceEtb > 0 ? appSettings.proYearlyPriceEtb : PRO_YEARLY_PRICE_ETB;
   const selectedAmountEtb = selectedPlan === 'yearly' ? yearlyPriceEtb : monthlyPriceEtb;
 
   const loadBilling = useCallback(async () => {

@@ -44,6 +44,7 @@ export interface AppSettings {
   daily_ai_budget?: number;
   max_pdf_pages?: number;
   pro_monthly_price_etb?: number;
+  pro_yearly_price_etb?: number;
   referral_reward_etb?: number;
   pro_duration_days?: number;
   free_ai_tutor_daily_limit?: number;

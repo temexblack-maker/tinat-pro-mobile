@@ -395,8 +395,11 @@ export default function FocusScreen() {
         targetRoomCode = createdPayload.roomCode;
       }
 
+      const senderDisplayName =
+        profile?.full_name?.trim() || profile?.nickname?.trim() || 'Student';
       const { error: inviteErr } = await supabase.from('study_invites').insert({
         sender_id: userId,
+        sender_name: senderDisplayName,
         receiver_id: partner.user_id,
         room_code: targetRoomCode,
         status: 'pending',

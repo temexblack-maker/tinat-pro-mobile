@@ -26,6 +26,8 @@ export function ProUnlockModal({
     appSettings.proMonthlyPriceEtb >= PRO_MONTHLY_PRICE_ETB
       ? appSettings.proMonthlyPriceEtb
       : PRO_MONTHLY_PRICE_ETB;
+  const yearlyPrice =
+    appSettings.proYearlyPriceEtb > 0 ? appSettings.proYearlyPriceEtb : PRO_YEARLY_PRICE_ETB;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -91,7 +93,7 @@ export function ProUnlockModal({
                 </Text>
               </View>
               <Text className="mt-1 font-jakarta-bold text-lg text-white">
-                {PRO_YEARLY_PRICE_ETB} ETB
+                {yearlyPrice} ETB
               </Text>
               <Text className="font-jakarta text-[11px] text-slate-300">
                 per year · save 52%

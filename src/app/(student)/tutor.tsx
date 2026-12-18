@@ -576,11 +576,15 @@ export default function TutorScreen() {
         .single();
       if (rowErr || !uploadRow) throw new Error(rowErr?.message ?? 'Upload record failed.');
 
-      const job = await invokeEdgeFunction<AiNotesJobResponse>('ai-generate-notes', {
-        uploadId: uploadRow.id,
-        requestId: generateUuid(),
-        subject: subject === 'all' ? undefined : subject,
-      });
+      const job = await invokeEdgeFunction<AiNotesJobResponse>(
+        'ai-generate-notes',
+        {
+          uploadId: uploadRow.id,
+          requestId: generateUuid(),
+          subject: subject === 'all' ? undefined : subject,
+        },
+        { timeoutMs: 45_000 }
+      );
 
       const res = job.result;
       if (res) {

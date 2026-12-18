@@ -135,7 +135,6 @@ export default function AdminContentScreen() {
   // Admin EUEE Exam Uploader state
   const [eueeQuestionsList, setEueeQuestionsList] = useState<PracticeQuestion[]>([]);
   const [eueeYearInput, setEueeYearInput] = useState<number>(2017);
-  const [eueeChapterInput, setEueeChapterInput] = useState<string>('Chapter 1');
   const [rawPasteText, setRawPasteText] = useState('');
   const [parsedBulkList, setParsedBulkList] = useState<ChampionshipQuestion[]>([]);
   const [bulkParseBusy, setBulkParseBusy] = useState(false);
@@ -685,8 +684,8 @@ export default function AdminContentScreen() {
       const { error } = await supabase.from('euee_questions').insert({
         subject,
         grade: 'exam_prep',
-        topic: eueeChapterInput,
-        chapter: eueeChapterInput,
+        topic: `${formatSubjectLabel(subject)} ${eueeYearInput} E.C.`,
+        chapter: null,
         exam_year: eueeYearInput,
         question: formatMathText(eueeQText.trim()),
         options,
@@ -801,8 +800,8 @@ export default function AdminContentScreen() {
       const payload = parsedBulkList.map((q) => ({
         subject,
         grade: 'exam_prep',
-        topic: eueeChapterInput,
-        chapter: eueeChapterInput,
+        topic: `${formatSubjectLabel(subject)} ${eueeYearInput} E.C.`,
+        chapter: null,
         exam_year: eueeYearInput,
         question: q.question,
         options: q.options,
@@ -909,9 +908,9 @@ export default function AdminContentScreen() {
               </View>
             </ScrollView>
 
-            <Text className="text-xs font-semibold text-slate-600">Exam Year</Text>
+            <Text className="text-xs font-semibold text-slate-600">Exam Year (2005–2018 E.C.)</Text>
             <View className="flex-row flex-wrap gap-1.5">
-              {[2014, 2015, 2016, 2017, 2018].map((yr) => (
+              {Array.from({ length: 14 }, (_, idx) => 2005 + idx).map((yr) => (
                 <Pressable
                   key={yr}
                   onPress={() => setEueeYearInput(yr)}
@@ -927,27 +926,6 @@ export default function AdminContentScreen() {
                 </Pressable>
               ))}
             </View>
-
-            <Text className="text-xs font-semibold text-slate-600">Chapter</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View className="flex-row gap-1.5">
-                {Array.from({ length: 10 }, (_, idx) => `Chapter ${idx + 1}`).map((ch) => (
-                  <Pressable
-                    key={ch}
-                    onPress={() => setEueeChapterInput(ch)}
-                    className={`rounded-full px-3 py-1.5 ${
-                      eueeChapterInput === ch ? 'bg-[#0F1E36]' : 'bg-slate-100'
-                    }`}>
-                    <Text
-                      className={`text-xs font-semibold ${
-                        eueeChapterInput === ch ? 'text-white' : 'text-slate-700'
-                      }`}>
-                      {ch}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-            </ScrollView>
           </View>
 
           {/* PRIMARY METHOD: Bulk Importer (50+ Questions / JSON / Text -> Batch AI Parse) */}

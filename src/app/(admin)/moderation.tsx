@@ -30,10 +30,11 @@ export default function AdminModerationScreen() {
 
   // Pricing & Referrals (app_settings id = 1)
   const [settingsRowId, setSettingsRowId] = useState<string | number>(1);
-  const [proMonthlyPriceEtb, setProMonthlyPriceEtb] = useState('100');
+  const [proMonthlyPriceEtb, setProMonthlyPriceEtb] = useState('120');
+  const [proYearlyPriceEtb, setProYearlyPriceEtb] = useState('690');
   const [referralRewardEtb, setReferralRewardEtb] = useState('10');
   const [proDurationDays, setProDurationDays] = useState('30');
-  const [freeAiTutorLimit, setFreeAiTutorLimit] = useState('3');
+  const [freeAiTutorLimit, setFreeAiTutorLimit] = useState('5');
   const [freeAiQuizLimit, setFreeAiQuizLimit] = useState('1');
   const [telebirrNumber, setTelebirrNumber] = useState('');
   const [telebirrName, setTelebirrName] = useState('');
@@ -60,6 +61,7 @@ export default function AdminModerationScreen() {
       const norm = normalizeAppSettings(raw);
       setSettingsRowId(norm.settingsRowId);
       setProMonthlyPriceEtb(String(norm.proMonthlyPriceEtb));
+      setProYearlyPriceEtb(String(norm.proYearlyPriceEtb));
       setReferralRewardEtb(String(norm.referralRewardEtb));
       setProDurationDays(String(norm.proDurationDays));
       setFreeAiTutorLimit(String(norm.freeAiTutorDailyLimit));
@@ -143,10 +145,11 @@ export default function AdminModerationScreen() {
   }
 
   async function saveSettings() {
-    const parsedPrice = Math.max(1, Number.parseInt(proMonthlyPriceEtb, 10) || 100);
+    const parsedPrice = Math.max(1, Number.parseInt(proMonthlyPriceEtb, 10) || 120);
+    const parsedYearlyPrice = Math.max(1, Number.parseInt(proYearlyPriceEtb, 10) || 690);
     const parsedReward = Math.max(0, Number.parseInt(referralRewardEtb, 10) || 10);
     const parsedDuration = Math.max(1, Number.parseInt(proDurationDays, 10) || 30);
-    const parsedTutorLimit = Math.max(0, Number.parseInt(freeAiTutorLimit, 10) || 3);
+    const parsedTutorLimit = Math.max(0, Number.parseInt(freeAiTutorLimit, 10) || 5);
     const parsedQuizLimit = Math.max(0, Number.parseInt(freeAiQuizLimit, 10) || 1);
     const cleanTelebirrNumber = telebirrNumber.trim();
     const cleanTelebirrName = telebirrName.trim();
@@ -156,6 +159,7 @@ export default function AdminModerationScreen() {
       {
         id: settingsRowId,
         pro_monthly_price_etb: parsedPrice,
+        pro_yearly_price_etb: parsedYearlyPrice,
         referral_reward_etb: parsedReward,
         pro_duration_days: parsedDuration,
         free_ai_tutor_daily_limit: parsedTutorLimit,
@@ -325,6 +329,20 @@ export default function AdminModerationScreen() {
             </View>
             <View className="flex-1">
               <Text className="mb-1 text-xs font-semibold text-slate-600">
+                Pro Yearly Price (ETB)
+              </Text>
+              <TextInput
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                keyboardType="numeric"
+                value={proYearlyPriceEtb}
+                onChangeText={setProYearlyPriceEtb}
+              />
+            </View>
+          </View>
+
+          <View className="flex-row gap-3">
+            <View className="flex-1">
+              <Text className="mb-1 text-xs font-semibold text-slate-600">
                 Referral Reward (ETB)
               </Text>
               <TextInput
@@ -334,18 +352,17 @@ export default function AdminModerationScreen() {
                 onChangeText={setReferralRewardEtb}
               />
             </View>
-          </View>
-
-          <View>
-            <Text className="mb-1 text-xs font-semibold text-slate-600">
-              Pro Duration (Days)
-            </Text>
-            <TextInput
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
-              keyboardType="numeric"
-              value={proDurationDays}
-              onChangeText={setProDurationDays}
-            />
+            <View className="flex-1">
+              <Text className="mb-1 text-xs font-semibold text-slate-600">
+                Pro Duration (Days)
+              </Text>
+              <TextInput
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900"
+                keyboardType="numeric"
+                value={proDurationDays}
+                onChangeText={setProDurationDays}
+              />
+            </View>
           </View>
 
           <View className="flex-row gap-3">
